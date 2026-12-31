@@ -384,6 +384,8 @@ type JudgeConfig struct {
 	AskTimeoutAction       string  `json:"ask_timeout_action"`       // allow|deny
 	IncompleteScriptAction string  `json:"incomplete_script_action"` // ask|model
 	ConfidenceThreshold    float64 `json:"confidence_threshold"`     // Jev only; below this becomes ask
+	EnabledUnset           bool    `json:"enabled_unset,omitempty"`  // never set, see judgeApplies
+	KeepEnabled            bool    `json:"-"`                        // on save, leave Enabled as it is stored
 }
 
 // judgeConfig reads the judge configuration from settings, applying defaults for
@@ -402,6 +404,8 @@ func (i *Interceptor) judgeConfig() JudgeConfig {
 		IncompleteScriptAction: i.getSettingChoice(settingJudgeIncompleteScript, DefaultIncompleteScriptAction, "ask", "model"),
 		ConfidenceThreshold:    i.getSettingFloat(settingJudgeConfidence, defaultJudgeConfidence),
 	}
+	_, set, err := i.db.GetSetting(settingJudgeEnabled)
+	c.EnabledUnset = err == nil && !set
 	// Prompt: stored value if non-empty, else the built-in template.
 	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
 		c.Prompt = v
@@ -471,8 +475,10 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if c.ConfidenceThreshold < 0 || c.ConfidenceThreshold > 1 {
 		return fmt.Errorf("confidence_threshold must be between 0 and 1")
 	}
-	if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
-		return err
+	if !c.KeepEnabled {
+		if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
+			return err
+		}
 	}
 	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
 		return err

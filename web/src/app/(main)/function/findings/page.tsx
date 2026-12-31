@@ -285,6 +285,7 @@ export default function FindingsPage() {
   const [exportScope, setExportScope] = React.useState<"filtered" | "all" | "selected">("filtered");
   const [exportFormat, setExportFormat] = React.useState<"md-single" | "md-zip" | "csv" | "json">("md-single");
   const [includeOriginals, setIncludeOriginals] = React.useState(false);
+  const [exportRaw, setExportRaw] = React.useState(false);
   const [reviewing, setReviewing] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const [cleanupOpen, setCleanupOpen] = React.useState(false);
@@ -316,6 +317,7 @@ export default function FindingsPage() {
   // When opening the export dialog, default the scope to "selected" if anything is checked, otherwise "current filters".
   function openExport() {
     setExportScope(selectedIds.size > 0 ? "selected" : "filtered");
+    setExportRaw(false);
     setExportOpen(true);
   }
 
@@ -354,6 +356,7 @@ export default function FindingsPage() {
         },
         ids: [...selectedIds],
         includeOriginals,
+        raw: exportRaw,
       });
       setExportOpen(false);
       toast.success(ui("screen.f8ac8adc09dfbb"));
@@ -1514,6 +1517,18 @@ export default function FindingsPage() {
                   <RadioGroupItem id="export-format-json" value="json" /> {ui("punctuation.5432cbf694")}
                 </label>
               </RadioGroup>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2">
+                <Checkbox id="export-raw" checked={exportRaw} onCheckedChange={(v) => setExportRaw(v === true)} />
+                <label htmlFor="export-raw" className="text-sm">
+                  {t("findingExport.raw")}
+                </label>
+              </div>
+              <p className={cn("text-xs", exportRaw ? "text-destructive" : "text-muted-foreground")}>
+                {t(exportRaw ? "findingExport.rawWarning" : "findingExport.redactedHint")}
+              </p>
             </div>
           </div>
 

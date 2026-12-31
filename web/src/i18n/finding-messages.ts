@@ -17,4 +17,8 @@ export const findingMessages = {
   "findingDetail.evidencePlaceholder": "Paste key requests, response snippets, or PoC…",
   "findingDetail.reportPlaceholder": "Detailed Markdown vulnerability report…",
   "findingDetail.findingSaved": "Finding updated",
+  "findingExport.raw": "Include secrets (raw export)",
+  "findingExport.redactedHint":
+    "Cookies, authorization headers, API keys and passwords are removed, and screenshots are omitted. Review the content before sharing.",
+  "findingExport.rawWarning": "The download will contain unredacted credentials and screenshots. Do not share it.",
 } as const;

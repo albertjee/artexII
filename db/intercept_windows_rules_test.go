@@ -172,11 +172,14 @@ func TestWindowsInterceptRulesSeededOnce(t *testing.T) {
 	}
 	for _, r := range windowsInterceptRules {
 		var action, timeoutAction string
-		var timeoutEnabled bool
+		var timeoutEnabled, commandOnly bool
 		var timeoutSeconds int
-		if err := d.QueryRow(`SELECT action, timeout_enabled, timeout_seconds, timeout_action
-FROM intercept_rules WHERE name = $1`, r.name).Scan(&action, &timeoutEnabled, &timeoutSeconds, &timeoutAction); err != nil {
+		if err := d.QueryRow(`SELECT action, timeout_enabled, timeout_seconds, timeout_action, command_only
+FROM intercept_rules WHERE name = $1`, r.name).Scan(&action, &timeoutEnabled, &timeoutSeconds, &timeoutAction, &commandOnly); err != nil {
 			t.Fatalf("%s: %v", r.name, err)
+		}
+		if commandOnly != (r.action == "deny") {
+			t.Errorf("%s: command_only=%v", r.name, commandOnly)
 		}
 		if action != r.action || timeoutEnabled != (r.action == "ask") {
 			t.Errorf("%s: action=%s timeout_enabled=%v", r.name, action, timeoutEnabled)

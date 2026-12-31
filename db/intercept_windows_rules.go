@@ -93,16 +93,20 @@ var windowsInterceptRules = []interceptSeedRule{
 }
 
 // windowsRule builds a tool_input regex rule. A denial outranks an approval
-// request, as in the other built-in sets.
+// request, as in the other built-in sets, and applies to command tools only, so
+// that writing or searching for a command's text is not denied.
 func windowsRule(action, name, pattern, message string) interceptSeedRule {
-	priority := 100
-	if action == "ask" {
-		priority = 70
-	}
-	return interceptSeedRule{
+	rule := interceptSeedRule{
 		name: "[Built-in] Windows: " + name, target: "tool_input", typ: "regex",
-		pattern: pattern, action: action, message: message, priority: priority,
+		pattern: pattern, action: action, message: message, priority: 100,
 	}
+	if action == "ask" {
+		rule.priority = 70
+	} else {
+		rule.name += " (command tools)" // the rules page shows no other sign of the scope
+		rule.commandOnly = true
+	}
+	return rule
 }
 
 // seedWindowsInterceptRules adds the Windows rules once, under their own flag,

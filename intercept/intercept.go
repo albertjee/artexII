@@ -621,7 +621,12 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		return Decision{}, false
 	}
 	values := inputStrings(input)
+	// Looked up once, and only if a scoped rule is reached.
+	command := sync.OnceValue(func() bool { return i.isCommandTool(toolName) })
 	for _, r := range rules {
+		if r.CommandOnly && !command() {
+			continue
+		}
 		if ruleMatches(r, toolName, input, values) {
 			msg := r.Message
 			if msg == "" {

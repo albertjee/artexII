@@ -293,11 +293,11 @@ func (d *DB) seedToolRules(flag string, rules []interceptSeedRule) error {
 	}
 	for _, r := range rules {
 		if _, err := d.Exec(`
-INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-SELECT $1, true, $2, $3, $4, $5, $6, $7, $8, $9, 'deny'
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, command_only)
+SELECT $1, true, $2, $3, $4, $5, $6, $7, $8, $9, 'deny', $10
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message,
-			r.action == "ask", installRuleAskTimeoutSeconds,
+			r.action == "ask", installRuleAskTimeoutSeconds, r.commandOnly,
 		); err != nil {
 			return fmt.Errorf("rule %q: %w", r.name, err)
 		}

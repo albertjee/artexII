@@ -1,4 +1,4 @@
-Rev 1.1 | 2026-12-31
+Rev 1.2 | 2026-12-31
 
 # Changelog
 
@@ -13,7 +13,7 @@ All notable changes to this project are documented in this file. The format is b
 - **Model judge on by default for commands, custom tools and MCP tools.** This adds a model call for each such call that no rule covers. Turning the judge off explicitly keeps it off; commands then go straight to approval.
 - **The planner and main agent now pass the approval gate.** Their tool calls ran with no hooks, so no rule applied to them.
 - **The gate fails closed** when rules cannot be loaded, reviews the real call behind a deferred tool, and shows rules, judge and approver the command of a custom tool.
-- **Built-in Windows rules** deny recursive deletion, disk formatting, registry and shadow-copy deletion and shutdown, and ask for account, service, firewall and encoded-command calls. Added once; edited or deleted rules are not restored. They apply on every platform.
+- **Built-in Windows rules** deny recursive deletion, disk formatting, registry and shadow-copy deletion and shutdown, and ask for account, service, firewall and encoded-command calls. Added once; edited or deleted rules are not restored. They apply on every platform. The deny rules apply to command tools only, so writing or searching for a command's text with another tool is not denied.
 - **A custom command tool parameter could break out of its PowerShell string.** Values were quoted for a Unix shell but run in PowerShell, and a value containing `{name}` could be substituted again.
 - **A custom tool edited or deleted during a session no longer runs** from that session's older copy.
 - **Stdio MCP servers no longer search their work directory** for programs that `cmd.exe` starts.

@@ -129,7 +129,6 @@ type Interceptor struct {
 	mu           sync.RWMutex
 	cached       []compiledRule  // sorted by priority DESC; nil means not loaded yet
 	enabledTools map[string]bool // nil means not loaded yet
-	scopeSaved   bool            // enabledTools came from a saved setting
 	pending      *pendingManager
 	reviewer     Reviewer // nil = LLM fallback judge not wired
 }
@@ -210,7 +209,7 @@ func (i *Interceptor) loadLocked() error {
 			return fmt.Errorf("intercept_enabled_tools: %w", err)
 		}
 	}
-	i.cached, i.enabledTools, i.scopeSaved = out, toolSet(names), saved
+	i.cached, i.enabledTools = out, toolSet(names)
 	return nil
 }
 
@@ -246,34 +245,25 @@ func (i *Interceptor) rules() ([]compiledRule, error) {
 }
 
 // IsToolEnabled returns true if the named tool is in the intercept-enabled set
-// (i.e. it should enter the rule-matching path). MCP tools always are (the scope
-// list in the UI cannot show them), and so are custom command and script tools.
-// While no list has been saved, custom HTTP tools are part of the set too.
+// (i.e. it should enter the rule-matching path). MCP and custom tools always
+// are, whatever list is saved: the scope list in the UI cannot show MCP tools,
+// and the agent can create custom ones.
 func (i *Interceptor) IsToolEnabled(name string) bool {
-	if strings.HasPrefix(name, "mcp__") {
-		return true
-	}
-	// The agent can create command and script tools, so no saved list ungates them.
-	kind := i.customKind(name)
-	if kind == "command" || kind == "script" {
-		return true
-	}
-	enabled, saved := i.scope()
-	return enabled[name] || (!saved && kind != "")
+	return i.isExternalTool(name) || i.scope()[name]
 }
 
-// scope returns the gate set and whether it came from a saved list. When loading
-// fails it returns the default set, so a failed load never removes the gate.
-func (i *Interceptor) scope() (map[string]bool, bool) {
+// scope returns the gate set. When loading fails it returns the default set, so
+// a failed load never removes the gate.
+func (i *Interceptor) scope() map[string]bool {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.enabledTools == nil {
 		if err := i.loadLocked(); err != nil {
 			log.Printf("[intercept] load failed, using the default gated tools: %v", err)
-			return toolSet(defaultEnabledTools), false
+			return toolSet(defaultEnabledTools)
 		}
 	}
-	return i.enabledTools, i.scopeSaved
+	return i.enabledTools
 }
 
 // GetEnabledTools returns the ordered list of tool names that are currently
@@ -508,9 +498,9 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 // Judge runs the LLM fallback judge for a tool call that matched no rule. It
 // returns (Decision, true) when the judge produced a terminal verdict, or
 // (Decision{}, false) when the fallback does not apply to the tool or is not
-// wired (the caller then holds command tools, see HoldUnjudged). On model error or an unparseable reply it
-// retries up to RetryCount times, then falls back to the configured FailAction.
-// Ask verdicts carry the human-approval
+// wired (the caller then holds command, custom and MCP tools, see HoldUnjudged).
+// On model error or an unparseable reply it retries up to RetryCount times, then
+// falls back to the configured FailAction. Ask verdicts carry the human-approval
 // timeout so the existing HandleAsk consumes them unchanged.
 func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
 	cfg := i.judgeConfig()
@@ -520,8 +510,8 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	if rv == nil || !i.judgeApplies(tool) {
 		return Decision{}, false
 	}
-	if i.isCommandTool(tool) {
-		// A command never runs on a failed judge or an unanswered question.
+	if i.needsVerdict(tool) {
+		// Such a call never runs on a failed judge or an unanswered question.
 		if cfg.FailAction == "allow" {
 			cfg.FailAction = "ask"
 		}

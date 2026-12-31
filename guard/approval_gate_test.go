@@ -146,6 +146,9 @@ func TestUnjudgedCommandIsHeldForApproval(t *testing.T) {
 		{"custom_command", "gate_cmd", `{}`},
 		{"custom_script", "gate_script", `{}`},
 		{"monitor", "Monitor", cmdInput},
+		{"mcp", "mcp__srv__run", `{}`},
+		{"custom_http", "gate_http", `{}`},
+		{"deferred_mcp", "ExecuteExtraTool", wrapped("mcp__srv__run", `{}`)},
 		{"deferred_bash", "ExecuteExtraTool", wrapped("Bash", cmdInput)},
 		{"nested_deferred", "ExecuteExtraTool", wrapped("ExecuteExtraTool", wrapped("gate_cmd", `{}`))},
 	}
@@ -199,7 +202,9 @@ func TestJudgeScope(t *testing.T) {
 		{"off_custom_http", "false", "gate_http", `{}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			settings := map[string]string{}
+			// With the judge off these wait for a person, and nobody answers.
+			waits := strings.HasPrefix(tc.name, "off_mcp") || strings.HasPrefix(tc.name, "off_custom")
+			settings := map[string]string{"llm_judge_ask_timeout_seconds": "1"}
 			if tc.setting != "" {
 				settings["llm_judge_enabled"] = tc.setting
 			}
@@ -209,9 +214,9 @@ func TestJudgeScope(t *testing.T) {
 				calls++
 				return intercept.Decision{Action: "deny"}, nil
 			})
-			_, blocked := gateCall(t, d, g, ic, tc.tool, tc.input, noAnswer)
-			if calls != tc.calls || blocked != (tc.calls > 0) {
-				t.Fatalf("judge calls=%d blocked=%v, want calls=%d", calls, blocked, tc.calls)
+			held, blocked := gateCall(t, d, g, ic, tc.tool, tc.input, noAnswer)
+			if calls != tc.calls || held != waits || blocked != (tc.calls > 0 || waits) {
+				t.Fatalf("judge calls=%d held=%v blocked=%v, want calls=%d held=%v", calls, held, blocked, tc.calls, waits)
 			}
 		})
 	}
@@ -225,6 +230,48 @@ func TestJudgeFailureAsksWithFiniteTimeout(t *testing.T) {
 	})
 	if held, blocked := gateCall(t, d, g, ic, "mcp__srv__run", `{}`, noAnswer); !held || !blocked {
 		t.Fatalf("held=%v blocked=%v", held, blocked)
+	}
+}
+
+// Stored "allow" policies must not let an external call run when the judge
+// fails or nobody answers.
+func TestExternalToolNeverRunsOnAllowPolicies(t *testing.T) {
+	d := gateDB(t)
+	for _, tool := range []string{"mcp__srv__run", "gate_http"} {
+		t.Run(tool, func(t *testing.T) {
+			g, ic := newGate(t, d, map[string]string{"llm_judge_retry_count": "0", "llm_judge_ask_timeout_seconds": "1",
+				"llm_judge_fail_action": "allow", "llm_judge_ask_timeout_action": "allow"})
+			ic.SetReviewer(func(context.Context, int64, string, intercept.ReviewInput) (intercept.Decision, error) {
+				return intercept.Decision{}, errors.New("model down")
+			})
+			if held, blocked := gateCall(t, d, g, ic, tool, `{}`, noAnswer); !held || !blocked {
+				t.Fatalf("held=%v blocked=%v, want held and blocked", held, blocked)
+			}
+		})
+	}
+}
+
+// An allow rule on the tool name exempts a trusted MCP server from approval.
+func TestAllowRuleExemptsTrustedMCPServer(t *testing.T) {
+	d := gateDB(t)
+	if _, err := d.CreateInterceptRule("trusted server", "tool_name", "regex", "^mcp__trusted__", "allow", "",
+		10, true, false, 0, "deny"); err != nil {
+		t.Fatal(err)
+	}
+	g, ic := newGate(t, d, map[string]string{"llm_judge_enabled": "false", "llm_judge_ask_timeout_seconds": "1"})
+	for _, tc := range []struct {
+		tool, input string
+		exempt      bool
+	}{
+		{"mcp__trusted__run", `{}`, true},
+		{"ExecuteExtraTool", wrapped("mcp__trusted__run", `{}`), true},
+		{"mcp__other__run", `{}`, false},
+		{"mcp__other__mcp__trusted__run", `{}`, false},
+	} {
+		held, blocked := gateCall(t, d, g, ic, tc.tool, tc.input, noAnswer)
+		if held == tc.exempt || blocked == tc.exempt {
+			t.Errorf("%s %s: held=%v blocked=%v, want exempt=%v", tc.tool, tc.input, held, blocked, tc.exempt)
+		}
 	}
 }
 
@@ -249,13 +296,14 @@ func TestSavedScopeIsRespected(t *testing.T) {
 		{`["Bash"]`, "Bash", true},
 		{`["Bash"]`, "Monitor", true}, // Monitor runs shell commands, like Bash
 		{`["Bash"]`, "mcp__srv__run", true},
-		{`["Bash"]`, "gate_cmd", true}, // the agent can create these
-		{`["Bash"]`, "gate_http", false},
+		{`["Bash"]`, "gate_cmd", true},  // the agent can create these
+		{`["Bash"]`, "gate_http", true}, // no saved list ungates a custom tool
 		{`["Bash"]`, "Write", false},
 		{`["gate_http"]`, "gate_http", true},
 		{`[]`, "Bash", false},
 		{`[]`, "Monitor", false},
 		{`[]`, "mcp__srv__run", true}, // the UI cannot list MCP tools
+		{`[]`, "gate_http", true},
 	} {
 		t.Run(tc.saved+tc.tool, func(t *testing.T) {
 			g, ic := newGate(t, d, map[string]string{"llm_judge_enabled": "true", "intercept_enabled_tools": tc.saved})

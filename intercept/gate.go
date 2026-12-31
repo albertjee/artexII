@@ -40,6 +40,12 @@ func (i *Interceptor) isExternalTool(name string) bool {
 	return strings.HasPrefix(name, "mcp__") || i.customKind(name) != ""
 }
 
+// needsVerdict reports whether a call to the tool never runs on its own: it
+// needs a rule, a model verdict or a person.
+func (i *Interceptor) needsVerdict(name string) bool {
+	return i.isCommandTool(name) || i.isExternalTool(name)
+}
+
 // judgeApplies resolves the three states of llm_judge_enabled. Unset covers
 // command, custom and MCP tools; an unreadable setting covers every gated tool.
 func (i *Interceptor) judgeApplies(tool string) bool {
@@ -50,19 +56,19 @@ func (i *Interceptor) judgeApplies(tool string) bool {
 	if set {
 		return v == "true" || v == "1"
 	}
-	return i.isCommandTool(tool) || i.isExternalTool(tool)
+	return i.needsVerdict(tool)
 }
 
-// HoldUnjudged returns the human-approval decision for a command tool that no
-// rule or model verdict covered. It always denies on timeout, whatever the
-// judge's own ask settings say. Other tools return false.
+// HoldUnjudged returns the human-approval decision for a command, custom or MCP
+// tool that no rule or model verdict covered. It always denies on timeout,
+// whatever the judge's own ask settings say. Other tools return false.
 func (i *Interceptor) HoldUnjudged(tool string) (Decision, bool) {
-	if !i.isCommandTool(tool) {
+	if !i.needsVerdict(tool) {
 		return Decision{}, false
 	}
 	return Decision{
 		Action:         "ask",
-		Message:        "no intercept rule or model verdict covers this command; human approval is required",
+		Message:        "no intercept rule or model verdict covers this call; human approval is required",
 		TimeoutEnabled: true,
 		TimeoutSeconds: i.judgeConfig().AskTimeoutSeconds,
 		TimeoutAction:  "deny",

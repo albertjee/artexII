@@ -249,7 +249,8 @@ func TestSavedScopeIsRespected(t *testing.T) {
 		{`["Bash"]`, "Bash", true},
 		{`["Bash"]`, "Monitor", true}, // Monitor runs shell commands, like Bash
 		{`["Bash"]`, "mcp__srv__run", true},
-		{`["Bash"]`, "gate_cmd", false},
+		{`["Bash"]`, "gate_cmd", true}, // the agent can create these
+		{`["Bash"]`, "gate_http", false},
 		{`["Bash"]`, "Write", false},
 		{`["gate_http"]`, "gate_http", true},
 		{`[]`, "Bash", false},

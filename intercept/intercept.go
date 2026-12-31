@@ -246,15 +246,20 @@ func (i *Interceptor) rules() ([]compiledRule, error) {
 }
 
 // IsToolEnabled returns true if the named tool is in the intercept-enabled set
-// (i.e. it should enter the rule-matching path). MCP tools always are: the scope
-// list in the UI cannot show them. While no list has been saved, custom tools are
-// part of the set too.
+// (i.e. it should enter the rule-matching path). MCP tools always are (the scope
+// list in the UI cannot show them), and so are custom command and script tools.
+// While no list has been saved, custom HTTP tools are part of the set too.
 func (i *Interceptor) IsToolEnabled(name string) bool {
 	if strings.HasPrefix(name, "mcp__") {
 		return true
 	}
+	// The agent can create command and script tools, so no saved list ungates them.
+	kind := i.customKind(name)
+	if kind == "command" || kind == "script" {
+		return true
+	}
 	enabled, saved := i.scope()
-	return enabled[name] || (!saved && i.customKind(name) != "")
+	return enabled[name] || (!saved && kind != "")
 }
 
 // scope returns the gate set and whether it came from a saved list. When loading
@@ -514,6 +519,13 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	i.mu.RUnlock()
 	if rv == nil || !i.judgeApplies(tool) {
 		return Decision{}, false
+	}
+	if i.isCommandTool(tool) {
+		// A command never runs on a failed judge or an unanswered question.
+		if cfg.FailAction == "allow" {
+			cfg.FailAction = "ask"
+		}
+		cfg.AskTimeoutAction = "deny"
 	}
 
 	cctx := ctx

@@ -87,7 +87,7 @@ func TestJudgeRetriesBeforeApplyingFailurePolicy(t *testing.T) {
 		{"valid_deny_is_final", "allow", "deny", 0, 1, "deny", false},
 		{"valid_ask_is_final", "allow", "ask", 0, 1, "ask", false},
 		{"exhaust_default", "", "allow", 9, 3, "ask", true},
-		{"exhaust_allow", "allow", "allow", 9, 3, "allow", true},
+		{"exhaust_allow", "allow", "allow", 9, 3, "ask", true}, // a command never runs on a failed judge
 		{"exhaust_ask", "ask", "allow", 9, 3, "ask", true},
 		{"exhaust_deny", "deny", "allow", 9, 3, "deny", true},
 	} {
@@ -288,5 +288,19 @@ func TestJudgeRejectsInvalidRetryBeforeWritingSettings(t *testing.T) {
 		if err := New(nil).SetJudgeConfig(cfg); err == nil {
 			t.Fatalf("accepted invalid retry: %+v", cfg)
 		}
+	}
+}
+
+// The stored "allow" policy still applies to tools that run no command.
+func TestJudgeAllowPolicyStillAppliesToOtherTools(t *testing.T) {
+	i := retryTestInterceptor(t, map[string]string{
+		settingJudgeEnabled: "true", settingJudgeRetryCount: "0", settingJudgeFailAction: "allow",
+	})
+	i.SetReviewer(func(context.Context, int64, string, ReviewInput) (Decision, error) {
+		return Decision{}, errors.New("no model")
+	})
+	got, ok := i.Judge(t.Context(), "Write", json.RawMessage(`{"file_path":"a.txt","content":"x"}`))
+	if !ok || got.Action != "allow" {
+		t.Fatalf("decision=%+v ok=%v, want allow", got, ok)
 	}
 }

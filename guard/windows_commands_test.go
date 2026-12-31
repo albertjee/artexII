@@ -11,13 +11,13 @@ func TestWindowsCommandsDoNotRunUnreviewed(t *testing.T) {
 	d := gateDB(t)
 	g, ic := newGate(t, d, map[string]string{"llm_judge_enabled": "false", "llm_judge_ask_timeout_seconds": "1"})
 	for command, wantHeld := range map[string]bool{
-		`Remove-Item -Recurse -Force C:\Dev`: false,
-		`rd /s /q C:\Users`:                 false,
-		`del /f /s /q C:\*`:                 false,
-		`Format-Volume -DriveLetter C`:      false,
-		`reg delete HKLM\SOFTWARE /f`:       false,
-		`vssadmin delete shadows /all`:      false,
-		`Stop-Computer -Force`:              false,
+		`Remove-Item -Recurse -Force C:\Dev`:     false,
+		`rd /s /q C:\Users`:                      false,
+		`del /f /s /q C:\*`:                      false,
+		`Format-Volume -DriveLetter C`:           false,
+		`reg delete HKLM\SOFTWARE /f`:            false,
+		`vssadmin delete shadows /all`:           false,
+		`Stop-Computer -Force`:                   false,
 		`Get-Content C:\Dev\ArtexII\config.json`: true, // no rule: held for a person
 	} {
 		input, err := json.Marshal(map[string]string{"command": command})

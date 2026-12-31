@@ -48,6 +48,14 @@ verify:
 test:
 	go test ./...
 
+# Local checks that do not need Docker. ARTEX_TEST_ADMIN_DSN must point at a
+# PostgreSQL role allowed to create and drop databases; PGBIN may point at a
+# directory containing psql (e.g. portable PostgreSQL on Windows).
+verify-local:
+	go vet ./...
+	go test ./internal/englishguard/...
+	ARTEX_TEST_ADMIN_DSN="$(ARTEX_TEST_ADMIN_DSN)" python3 ci/go-tests-isolated.py
+
 # Exercise a locally built single binary (with -tags embedui) end to end.
 # ARTEX_PG_DSN must point at an empty test database.
 e2e:

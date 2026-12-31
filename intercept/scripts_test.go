@@ -14,6 +14,7 @@ import (
 )
 
 func TestInlineShellCaptureCombinations(t *testing.T) {
+	skipOnWindows(t, "inline shell loops")
 	dir := t.TempDir()
 	for _, name := range []string{"check.py", "one.py", "two.py", "init.sh", "check.sh"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("echo fixture\n"), 0600); err != nil {

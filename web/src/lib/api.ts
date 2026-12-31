@@ -620,10 +620,11 @@ export const api = {
     }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
   taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
   // Rerun an intent that did not succeed (blocked/exhausted/stopped): set back to open; the worker re-claims and reruns from the start.
-  rerunIntent: (taskId: string, intentId: string) =>
-    post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
+  rerunIntent: (taskId: string, intentId: string, fresh = false) =>
+    post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`, { fresh }),
   // Rerun all blocked intents in this task (one click retries everything when a single network/LLM disconnect blocks many).
-  rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
+  rerunBlocked: (taskId: string, fresh = false) =>
+    post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`, { fresh }),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
   stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),

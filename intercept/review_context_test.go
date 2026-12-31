@@ -204,6 +204,7 @@ func TestIncompleteScriptPolicy(t *testing.T) {
 }
 
 func TestReviewInputResolvesCdAndSourceScript(t *testing.T) {
+	skipOnWindows(t, "/tmp path and Unix shell source")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "login.sh")
 	if err := os.WriteFile(path, []byte("TOKEN=$(curl https://example.test/login)\n"), 0o600); err != nil {

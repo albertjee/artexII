@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,9 @@ func TestResolveStdioMCPCommand(t *testing.T) {
 }
 
 func TestStdioMCPClientUsesWorkingDirectoryAndCapturesStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix .sh fixture cannot be executed as a Win32 process")
+	}
 	workDir := t.TempDir()
 	script := filepath.Join(t.TempDir(), "fake-mcp.sh")
 	body := `#!/bin/sh

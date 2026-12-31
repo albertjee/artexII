@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -1808,6 +1809,18 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 
 // ---------- llm profiles ----------
 
+// validateLLMProfileFormat rejects configurations known to break tool calling
+// with Gemini 3.x: the OpenAI-compatible endpoint drops thought signatures that
+// subsequent functionCall parts must replay. Native `gemini` format preserves them.
+func validateLLMProfileFormat(p *db.LLMProfile) error {
+	endpoint, err := url.Parse(strings.TrimSpace(p.BaseURL))
+	if err == nil && strings.EqualFold(strings.TrimSpace(p.Format), "openai") &&
+		strings.EqualFold(strings.TrimSuffix(endpoint.Hostname(), "."), "generativelanguage.googleapis.com") {
+		return errors.New(`Gemini endpoints require format "gemini" so thought signatures are preserved for tool calls`)
+	}
+	return nil
+}
+
 func (s *Server) pgListProfiles(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -1843,6 +1856,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	if err := validateLLMProfileFormat(&p); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	// Output cap: a negative value is meaningless, so reset it to zero (= do not send the
 	// field). The field-name switch only matters for Chat Completions: anthropic,
 	// openai-responses and gemini each hard-code their field name, and storing it would only
@@ -1969,6 +1986,15 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if profile, err := pg.ProfileByID(body.ID); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	} else if profile != nil {
+		if err := validateLLMProfileFormat(profile); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if err := pg.SetActiveProfile(body.ID); err != nil {
 		if errors.Is(err, db.ErrJevProfileJudgeOnly) {

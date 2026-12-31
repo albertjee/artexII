@@ -121,6 +121,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   } | null>(null);
   // Intent ids being rerun ("__all__" means batch), used to disable buttons and show a spinner.
   const [rerunning, setRerunning] = React.useState<Set<string>>(new Set());
+  const [freshRerun, setFreshRerun] = React.useState(false);
   // Test-scope list + add-form state.
   const [scope, setScope] = React.useState<TaskScopeRow[]>([]);
   const [scopeKind, setScopeKind] = React.useState<TaskScopeRow["kind"]>("root_domain");
@@ -329,7 +330,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const rerunOne = async (id: string) => {
     markRerun(id, true);
     try {
-      await api.rerunIntent(taskId, id);
+      await api.rerunIntent(taskId, id, freshRerun);
       setIntents((prev) => prev.map((i) => (i.id === id ? { ...i, state: "open" } : i)));
     } catch {
       // Ignore failures: the next poll still shows blocked, and the user can click again
@@ -342,7 +343,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const rerunAll = async () => {
     markRerun("__all__", true);
     try {
-      await api.rerunBlocked(taskId);
+      await api.rerunBlocked(taskId, freshRerun);
       setIntents((prev) => prev.map((i) => (i.state === "blocked" ? { ...i, state: "open" } : i)));
     } catch {
       // ignore
@@ -1032,6 +1033,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </Button>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" checked={freshRerun} onChange={(event) => setFreshRerun(event.target.checked)} />
+              {ui("screen.rerunFresh")}
+            </label>
             {blocked.slice(0, 20).map((i) => (
               <div key={i.id} className="flex items-center gap-2 text-sm">
                 <StatusBadge domain="intent" value={i.state} />

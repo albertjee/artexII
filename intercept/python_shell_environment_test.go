@@ -8,6 +8,7 @@ import (
 )
 
 func TestPythonPrecedingShellEffectsWithoutExecution(t *testing.T) {
+	skipOnWindows(t, "Unix python3.12 shell trace fixture")
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	lib := filepath.Join(root, "lib", "python3.12")

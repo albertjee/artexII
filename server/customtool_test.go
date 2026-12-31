@@ -85,9 +85,9 @@ func TestShellQuote(t *testing.T) {
 // stdin JSON and the mirrored env var, then print — verifying the whole script
 // param-passing path. Skips if no python3.
 func TestExecPython(t *testing.T) {
-	interp, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 unavailable")
+	interp := detectPython()
+	if interp == "" {
+		t.Skip("Python unavailable")
 	}
 	code := `import json,sys,os
 a = json.load(sys.stdin)
@@ -202,12 +202,12 @@ func TestExecPythonMemoryLimit(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires a process memory watchdog")
 	}
-	interp, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 unavailable")
+	interp := detectPython()
+	if interp == "" {
+		t.Skip("Python unavailable")
 	}
 	t.Setenv("ARTEX_TOOL_MEMORY_LIMIT_MB", "16")
-	_, err = execPython(context.Background(), interp, "test", `import time
+	_, err := execPython(context.Background(), interp, "test", `import time
 b = bytearray(b'x') * (48 * 1024 * 1024)
 time.sleep(10)
 `, nil, t.TempDir(), nil, 5*time.Second)

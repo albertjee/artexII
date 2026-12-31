@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -189,7 +190,11 @@ const settingPythonInterp = "python_interpreter"
 
 // detectPython finds a python interpreter absolute path (python3 preferred).
 func detectPython() string {
-	for _, c := range []string{"python3", "python"} {
+	candidates := []string{"python3", "python"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"python", "python3"}
+	}
+	for _, c := range candidates {
 		if p, err := exec.LookPath(c); err == nil {
 			return p
 		}

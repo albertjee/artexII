@@ -114,7 +114,9 @@ apply_config_fields() {
 if [[ -z "$MODE" ]]; then
   if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" || -f "${CONFIG:-config.json}" ]]; then
     MODE="local"
-  elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
+  elif command -v docker >/dev/null 2>&1 && { [[ -f docker-compose.yml ]] || [[ -f docker-compose.safe.yml ]]; }; then
+    COMPOSE_FILE=docker-compose.yml
+    [[ -f docker-compose.yml ]] || COMPOSE_FILE=docker-compose.safe.yml
     MODE="docker"
   else
     MODE="local"
@@ -193,7 +195,9 @@ else
 
   # Choose the exec method: prefer docker compose exec (service name), otherwise docker exec (container name)
   if [[ -z "$EXEC_KIND" ]]; then
-    if docker compose version >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
+    if docker compose version >/dev/null 2>&1 && { [[ -f docker-compose.yml ]] || [[ -f docker-compose.safe.yml ]]; }; then
+      COMPOSE_FILE=docker-compose.yml
+      [[ -f docker-compose.yml ]] || COMPOSE_FILE=docker-compose.safe.yml
       EXEC_KIND="compose"
     else
       EXEC_KIND="docker"
@@ -219,8 +223,10 @@ else
   # -e passes only the name, not the value → inherited from the current environment, so the password never appears in the docker command argv.
   declare -a EXEC_CMD
   if [[ "$EXEC_KIND" == "compose" ]]; then
-    EXEC_CMD=(docker compose exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
-              psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
+    EXEC_CMD=(docker compose)
+    [[ -z "${COMPOSE_FILE:-}" ]] || EXEC_CMD+=(-f "$COMPOSE_FILE")
+    EXEC_CMD+=(exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
+               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   else
     EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)

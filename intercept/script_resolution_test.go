@@ -88,6 +88,7 @@ func TestGeneratedRelativeAndAppendedSnapshots(t *testing.T) {
 }
 
 func TestPythonModuleSourceResolutionWithoutExecution(t *testing.T) {
+	skipOnWindows(t, "Unix python3.12 interpreter fixture")
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	library := filepath.Join(root, "lib", "python3.12")

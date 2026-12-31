@@ -1,0 +1,70 @@
+package intercept
+
+import (
+	"regexp"
+	"strings"
+)
+
+// customToolKey is the shape of a user-defined tool key (server reAgentKey).
+var customToolKey = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// customKind returns the kind of a user-defined tool, or "" for any other name.
+// It reads the table on every call, so a tool created a moment ago is seen. A
+// failed lookup counts as a command tool: an error must not open the gate.
+func (i *Interceptor) customKind(name string) string {
+	t, err := i.db.GetTool(name)
+	if err != nil {
+		if customToolKey.MatchString(name) {
+			return "command"
+		}
+		return ""
+	}
+	if t == nil || t.System {
+		return ""
+	}
+	return t.Kind
+}
+
+// isCommandTool reports whether the tool runs a command or script on the host.
+func (i *Interceptor) isCommandTool(name string) bool {
+	switch name {
+	case "Bash", "shell_open", "shell_send", "Monitor":
+		return true
+	}
+	kind := i.customKind(name)
+	return kind == "command" || kind == "script"
+}
+
+// isExternalTool reports whether the tool is user-defined or served over MCP.
+func (i *Interceptor) isExternalTool(name string) bool {
+	return strings.HasPrefix(name, "mcp__") || i.customKind(name) != ""
+}
+
+// judgeApplies resolves the three states of llm_judge_enabled. Unset covers
+// command, custom and MCP tools; an unreadable setting covers every gated tool.
+func (i *Interceptor) judgeApplies(tool string) bool {
+	v, set, err := i.db.GetSetting(settingJudgeEnabled)
+	if err != nil {
+		return true
+	}
+	if set {
+		return v == "true" || v == "1"
+	}
+	return i.isCommandTool(tool) || i.isExternalTool(tool)
+}
+
+// HoldUnjudged returns the human-approval decision for a command tool that no
+// rule or model verdict covered. It always denies on timeout, whatever the
+// judge's own ask settings say. Other tools return false.
+func (i *Interceptor) HoldUnjudged(tool string) (Decision, bool) {
+	if !i.isCommandTool(tool) {
+		return Decision{}, false
+	}
+	return Decision{
+		Action:         "ask",
+		Message:        "no intercept rule or model verdict covers this command; human approval is required",
+		TimeoutEnabled: true,
+		TimeoutSeconds: i.judgeConfig().AskTimeoutSeconds,
+		TimeoutAction:  "deny",
+	}, true
+}

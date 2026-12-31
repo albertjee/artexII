@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/agentcore"
@@ -35,7 +36,14 @@ type MainAgent struct {
 	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	guard           *guard.Guard                           // approval gate for tool calls; nil = no hooks
 }
+
+// SetGuard attaches the approval gate that every tool call of a turn passes.
+func (m *MainAgent) SetGuard(g *guard.Guard) { m.guard = g }
+
+// Guard returns the attached approval gate (nil when none).
+func (m *MainAgent) Guard() *guard.Guard { return m.guard }
 
 // SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
 // context-compression mechanism. nil/unset = off (built-in compaction). Read per
@@ -171,6 +179,10 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		NonStreaming: m.nonStreaming(), // uses Provider.Complete when the profile selects non-streaming
 		MaxTokens:    m.maxTokens(),    // 0 = send no cap; the server-side default decides
 	}
+	if m.guard != nil {
+		opts.Hooks = m.guard.Hooks()
+	}
+	ctx = gateContext(ctx, taskID, "mainagent", emit)
 	if m.tx != nil { // persist raw human↔AI conversation; one accumulating file per segment
 		opts.Transcript = m.tx
 		// Segment 0 keeps the legacy "exp%d-main" name so existing transcripts still

@@ -270,6 +270,15 @@ func (s *Server) customTools() ([]actool.CoreTool, error) {
 	return out, nil
 }
 
+// customToolUnchanged reports whether the stored definition is still the one this
+// session captured. The approval gate reviews the stored one, so an older copy
+// must not run.
+func (s *Server) customToolUnchanged(key, kind string, exec, schema json.RawMessage) bool {
+	now, err := s.m.pg.GetTool(key)
+	return err == nil && now != nil && now.Kind == kind &&
+		bytes.Equal(now.Exec, exec) && bytes.Equal(now.Schema, schema)
+}
+
 // buildCustomTool turns one custom-tool row into a CoreTool. Empty schema → a thin
 // {args:string} (thin-shell tool), so command/http templates can use {args}.
 func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
@@ -282,6 +291,9 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 		}
 		if params == nil {
 			params = map[string]any{}
+		}
+		if !s.customToolUnchanged(key, kind, execRaw, t.Schema) {
+			return actool.Errorf("tool " + key + " was changed or removed after this session started; start a new session to use it"), nil
 		}
 		switch kind {
 		case "command":
@@ -527,16 +539,16 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 
 func identity(s string) string { return s }
 
-// shellQuote single-quotes a value for safe shell interpolation.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+// shellQuote quotes a value for safe interpolation into a command tool's shell.
+func shellQuote(s string) string { return toolguard.QuoteArg(s) }
 
 // renderTemplate replaces {name} placeholders with each param's rendered value.
 func renderTemplate(tmpl string, params map[string]any, quote func(string) string) string {
-	out := tmpl
+	values := make(map[string]string, len(params))
 	for k, v := range params {
-		out = strings.ReplaceAll(out, "{"+k+"}", quote(valToStr(v)))
+		values[k] = quote(valToStr(v))
 	}
-	return out
+	return toolguard.ExpandPlaceholders(tmpl, values)
 }
 
 // valToStr renders a param value: scalars as-is, arrays/objects as compact JSON.

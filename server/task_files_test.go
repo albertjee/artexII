@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -108,7 +109,13 @@ func TestTaskFilesSymlinkIsolationAndZip(t *testing.T) {
 	s, run, get := taskFilesFixture(t)
 	taskFileWrite(t, run, "nested/hello.txt", []byte("hello"))
 	taskFileWrite(t, run, ".hidden", []byte("hidden"))
-	taskFileWrite(t, run, `..\unsafe.txt`, []byte("unsafe ZIP name"))
+	wantFiles, wantSize := 2, int64(len("hello")+len("hidden"))
+	// On Windows a backslash is a path separator, so this unsafe ZIP name cannot exist.
+	if runtime.GOOS != "windows" {
+		unsafe := []byte("unsafe ZIP name")
+		taskFileWrite(t, run, `..\unsafe.txt`, unsafe)
+		wantFiles, wantSize = wantFiles+1, wantSize+int64(len(unsafe))
+	}
 	outside := t.TempDir()
 	taskFileWrite(t, outside, "secret.txt", []byte("SECRET"))
 	for name, target := range map[string]string{"escape.txt": filepath.Join(outside, "secret.txt"), "escape-dir": outside, "inside": "nested/hello.txt"} {
@@ -140,7 +147,7 @@ func TestTaskFilesSymlinkIsolationAndZip(t *testing.T) {
 		t.Fatalf("internal link %d %s", r.Code, r.Body.String())
 	}
 	all := taskFileListingResult(t, get("313", "all", ""))
-	if all.Total != 3 || all.Size != 26 {
+	if all.Total != wantFiles || all.Size != wantSize {
 		t.Fatalf("all: %+v", all)
 	}
 	for _, dir := range []string{"", "nested"} {
@@ -191,7 +198,7 @@ func TestTaskFilesTextAndPreview(t *testing.T) {
 		binary, large bool
 	}{
 		{"empty", nil, false, false}, {"utf8", []byte("文本\n"), false, false},
-		{"nul", []byte{'a', 0}, true, false}, {"invalid", []byte{0xff}, true, false},
+		{"nul-byte", []byte{'a', 0}, true, false}, {"invalid", []byte{0xff}, true, false},
 		{"boundary", bytes.Repeat([]byte{'a'}, maxWorkspaceRead), false, false},
 		{"large", bytes.Repeat([]byte{'a'}, maxWorkspaceRead+1), true, true},
 	}

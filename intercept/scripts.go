@@ -362,7 +362,7 @@ func knownScriptExtension(path string) bool {
 
 func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]ReviewScript, string) {
 	switch tool {
-	case "Bash", "shell_open", "shell_send", "command", "script":
+	case "Bash", "shell_open", "shell_send", "Monitor", "command", "script":
 	default:
 		return nil, "not_applicable"
 	}

@@ -326,6 +326,9 @@ WHERE name='browser' AND command='npx'
 	if err := d.seedDefaultInterceptRulesV8(); err != nil {
 		return fmt.Errorf("seed intercept rules v8: %w", err)
 	}
+	if err := d.seedWindowsInterceptRules(); err != nil {
+		return fmt.Errorf("seed windows intercept rules: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -401,6 +404,8 @@ type interceptSeedRule struct {
 	action   string
 	message  string
 	priority int
+
+	commandOnly bool // skip tools that run no command; honored by seedToolRules
 }
 
 // defaultInterceptRulesV1 returns the v1 built-in rules. A function (not inlined in

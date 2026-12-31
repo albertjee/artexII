@@ -330,6 +330,9 @@ func TestLoadErrorNeverAllows(t *testing.T) {
 				t.Errorf("%s %s was allowed although the gate failed to load", c.tool, c.input)
 			}
 		}
+	}
+	readAllowed := func(t *testing.T, g *Guard, ic *intercept.Interceptor) {
+		t.Helper()
 		if _, blocked := gateCall(t, d, g, ic, "Read", fileInput, noAnswer); blocked {
 			t.Error("Read is outside the gate and must stay allowed")
 		}
@@ -337,6 +340,25 @@ func TestLoadErrorNeverAllows(t *testing.T) {
 	t.Run("corrupt_saved_scope", func(t *testing.T) {
 		g, ic := newGate(t, d, map[string]string{"intercept_enabled_tools": "{broken"})
 		check(t, g, ic)
+		// An unknown scope gates every tool.
+		if _, blocked := gateCall(t, d, g, ic, "Read", fileInput, noAnswer); !blocked || !ic.IsToolEnabled("Read") {
+			t.Error("a tool was left ungated although the saved scope is unreadable")
+		}
+		// Saving what the settings page is shown must restore the gate.
+		tools, err := ic.GetEnabledTools()
+		if err != nil || !slices.Contains(tools, "Bash") || !slices.Contains(tools, "gate_http") {
+			t.Errorf("unreadable scope must list the default tools: %v %v", tools, err)
+		}
+	})
+	t.Run("unreadable_settings", func(t *testing.T) {
+		_, ic := newGate(t, d, nil)
+		if _, err := d.Exec(`ALTER TABLE settings RENAME TO settings_gone`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = d.Exec(`ALTER TABLE settings_gone RENAME TO settings`) }()
+		if !ic.IsToolEnabled("Read") {
+			t.Error("Read was left ungated although the saved scope cannot be read")
+		}
 	})
 	t.Run("rules_unreadable_then_recovers", func(t *testing.T) {
 		g, ic := newGate(t, d, nil)
@@ -347,9 +369,84 @@ func TestLoadErrorNeverAllows(t *testing.T) {
 		}
 		rename("intercept_rules", "intercept_rules_gone")
 		check(t, g, ic)
+		readAllowed(t, g, ic)
 		rename("intercept_rules_gone", "intercept_rules")
 		if _, blocked := gateCall(t, d, g, ic, "Write", fileInput, noAnswer); blocked {
 			t.Error("gate did not recover after the rules became readable")
+		}
+	})
+	t.Run("rules_unreadable_keeps_saved_scope", func(t *testing.T) {
+		_, ic := newGate(t, d, map[string]string{"intercept_enabled_tools": `["Read"]`})
+		if _, err := d.Exec(`ALTER TABLE intercept_rules RENAME TO intercept_rules_gone`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = d.Exec(`ALTER TABLE intercept_rules_gone RENAME TO intercept_rules`) }()
+		if !ic.IsToolEnabled("Read") || ic.IsToolEnabled("Write") {
+			t.Error("the saved scope must apply while the rules are unreadable")
+		}
+	})
+}
+
+// A rule whose regex does not compile denies what it might have covered; a
+// broken allow rule exempts nothing.
+func TestBrokenRule(t *testing.T) {
+	d := gateDB(t)
+	// The API refuses such a pattern, so it can only be in the database already.
+	add := func(t *testing.T, name, target, action string, priority int, commandOnly bool) {
+		t.Helper()
+		r, err := d.CreateInterceptRule(name, target, "regex", "(", action, "", priority, true, false, 0, "deny")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`UPDATE intercept_rules SET command_only=$2 WHERE id=$1`, r.ID, commandOnly); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteInterceptRule(r.ID) })
+	}
+	off := map[string]string{"llm_judge_enabled": "false", "llm_judge_ask_timeout_seconds": "1"}
+	t.Run("allow_is_skipped", func(t *testing.T) {
+		add(t, "broken allow", "tool_input", "allow", 1000, false)
+		g, ic := newGate(t, d, off)
+		if held, blocked := gateCall(t, d, g, ic, "Bash", cmdInput, noAnswer); !held || !blocked {
+			t.Fatalf("held=%v blocked=%v, want held and blocked", held, blocked)
+		}
+		if _, blocked := gateCall(t, d, g, ic, "Write", fileInput, noAnswer); blocked {
+			t.Fatal("a broken allow rule must not deny")
+		}
+	})
+	for _, action := range []string{"deny", "ask"} {
+		t.Run(action+"_denies", func(t *testing.T) {
+			add(t, "broken "+action, "tool_input", action, 10, false)
+			g, ic := newGate(t, d, off)
+			for tool, input := range map[string]string{"Bash": cmdInput, "Write": fileInput, "mcp__srv__run": `{}`} {
+				held, blocked := gateCall(t, d, g, ic, tool, input, noAnswer)
+				dec, _ := ic.Match(tool, []byte(input))
+				if held || !blocked || dec.Action != "deny" || !strings.Contains(dec.Message, "broken "+action) {
+					t.Errorf("%s: held=%v blocked=%v decision=%+v", tool, held, blocked, dec)
+				}
+			}
+			// Tools outside the gate are not affected.
+			if _, blocked := gateCall(t, d, g, ic, "Read", fileInput, noAnswer); blocked {
+				t.Error("Read is outside the gate")
+			}
+		})
+	}
+	t.Run("keeps_priority_and_scope", func(t *testing.T) {
+		add(t, "broken command rule", "tool_name", "deny", 10, true)
+		r, err := d.CreateInterceptRule("trusted", "tool_name", "string", "mcp__trusted__", "allow", "", 500, true, false, 0, "deny")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteInterceptRule(r.ID) })
+		g, ic := newGate(t, d, off)
+		if _, blocked := gateCall(t, d, g, ic, "Write", fileInput, noAnswer); blocked {
+			t.Error("a command-only rule must not apply to Write")
+		}
+		if _, blocked := gateCall(t, d, g, ic, "mcp__trusted__run", `{}`, noAnswer); blocked {
+			t.Error("a higher-priority allow rule must still win")
+		}
+		if held, blocked := gateCall(t, d, g, ic, "Bash", cmdInput, noAnswer); held || !blocked {
+			t.Errorf("Bash: held=%v blocked=%v, want the broken rule to deny", held, blocked)
 		}
 	})
 }

@@ -142,11 +142,6 @@ export function downloadFilename(contentDisposition: string, fallback: string): 
   return (legacy?.[1] ?? legacy?.[2] ?? fallback).trim() || fallback;
 }
 
-function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
-}
-
 let basicAuthReloading = false;
 let basicAuthProbe: Promise<void> | null = null;
 
@@ -174,6 +169,7 @@ export interface BackupStatus {
     applied: boolean;
     error?: string;
     at: string;
+    reconnect?: string[];
     source_version?: string;
     backup_created_at?: string;
   } | null;
@@ -240,12 +236,10 @@ export class ApiError extends Error {
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
-  const token = getToken();
   const r = await apiFetch(`/api${path}`, {
     ...init,
     headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init?.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
@@ -266,9 +260,8 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the status-based fallback for empty or non-JSON error responses.
     }
-    if (r.status === 401 && typeof window !== "undefined") {
+    if (r.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
       localStorage.removeItem("artex_token");
-      document.cookie = "artex_token=; path=/; max-age=0";
       window.location.href = "/login";
     }
     throw new ApiError(message, code, params);
@@ -277,23 +270,6 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   return r.json();
 }
 
-// sseUrl builds a URL for Server-Sent Events streams.
-//
-// Production (static export / Docker): the Go backend serves the web UI *and* the
-// SSE streams on the same port, so we default to a same-origin (relative) URL.
-// This is what makes reverse-proxy deploys work: a page loaded from
-// https://<domain>/ connects to https://<domain>/api/..., which the proxy forwards
-// to the backend — no need to expose :8787 publicly. Hardcoding :8787 here used to
-// break exactly that (https://<domain>:8787/... is unreachable when only 443 is open).
-//
-// Dev (next dev): SSE must NOT go through the Next.js `/api` rewrite — that proxy
-// buffers the streamed response, so event frames never reach the browser (the
-// EventSource opens but receives 0 messages). So in dev only we connect straight
-// to the Go backend on :8787, whose CORS is open.
-//
-// Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
-// Token is appended as ?token= because SSE can't carry cookies cross-origin.
-// mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return `# ARTEX penetration test report — Acme Corp
 
@@ -320,31 +296,93 @@ export function sseUrl(path: string): string {
   const base =
     process.env.NEXT_PUBLIC_SSE_BASE ??
     (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:8787`
+      ? pathFromBrowserBackend()
       : "");
-  const token = getToken();
-  const sep = path.includes("?") ? "&" : "?";
-  return token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
+  return base + path;
 }
 
-export function openSSE(path: string): EventSource {
+function pathFromBrowserBackend() {
+  return window.location.protocol + "//" + window.location.hostname + ":8787";
+}
+
+export type StreamSource = Pick<EventSource, "onmessage" | "onerror" | "onopen" | "close"> & {
+  addEventListener: EventTarget["addEventListener"];
+};
+
+function probeStreamAuthentication() {
+  if (basicAuthProbe !== null || basicAuthReloading) return;
+  basicAuthProbe = apiFetch("/api/auth/status", { cache: "no-store" })
+    .then(async (response) => {
+      if (response.ok && !(await response.json()).authenticated) window.location.href = "/login";
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      basicAuthProbe = null;
+    });
+}
+
+function ticketedStream(path: string): StreamSource {
+  const events = new EventTarget();
+  let source: EventSource | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let lastID = "";
+  const result: StreamSource = {
+    onmessage: null,
+    onerror: null,
+    onopen: null,
+    addEventListener: events.addEventListener.bind(events),
+    close() {
+      closed = true;
+      clearTimeout(retry);
+      source?.close();
+    },
+  };
+  function reconnect(error: Event) {
+    result.onerror?.call(source as EventSource, error);
+    if (closed) return;
+    probeStreamAuthentication();
+    retry = setTimeout(connect, 1000);
+  }
+  async function connect() {
+    if (closed) return;
+    const next = new URL(path, window.location.href);
+    if (lastID) next.searchParams.set("since", lastID);
+    const route = next.pathname + next.search;
+    try {
+      const { ticket } = await post<{ ticket: string }>("/stream-ticket", { path: route });
+      if (closed) return;
+      const target = new URL(sseUrl(route), window.location.href);
+      target.searchParams.set("stream_ticket", ticket);
+      const current = new EventSource(target);
+      source = current;
+      current.onopen = (event) => result.onopen?.call(current, event);
+      current.onmessage = (event) => {
+        lastID = event.lastEventId || lastID;
+        result.onmessage?.call(current, event);
+      };
+      for (const name of ["snapshot", "cleared"]) {
+        current.addEventListener(name, (event) =>
+          events.dispatchEvent(new MessageEvent(name, { data: event.data, lastEventId: event.lastEventId })),
+        );
+      }
+      current.onerror = (event) => {
+        current.close();
+        reconnect(event);
+      };
+    } catch {
+      reconnect(new Event("error"));
+    }
+  }
+  void connect();
+  return result;
+}
+
+export function openSSE(path: string): StreamSource {
   const url = sseUrl(path);
-  const target = new URL(url, window.location.href);
-  // Same-origin streams already send cookies. Only opt into cross-port cookies
-  // for the local Next/Go dev pair; keep custom remote SSE endpoints unchanged.
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname);
-  const source = new EventSource(url, { withCredentials: local && target.hostname === window.location.hostname });
-  source.addEventListener("error", () => {
-    // EventSource hides the response status. Probe a same-origin auth endpoint
-    // to distinguish an expired gate from an ordinary stream/network failure.
-    if (basicAuthProbe !== null || basicAuthReloading) return;
-    basicAuthProbe = apiFetch("/api/auth/status", { cache: "no-store" })
-      .then(() => undefined)
-      .catch(() => undefined)
-      .finally(() => {
-        basicAuthProbe = null;
-      });
-  });
+  if (new URL(url, window.location.href).origin !== window.location.origin) return ticketedStream(path);
+  const source = new EventSource(url);
+  source.addEventListener("error", probeStreamAuthentication);
   return source;
 }
 
@@ -439,10 +477,8 @@ export const api = {
   // then hand it to the browser to write straight to disk (cookie auth) without reading it into memory.
   downloadBackup: async () => {
     if (MOCK) throw new ApiError("Backup and restore are not available in the demo", "demo_backup_disabled");
-    const token = getToken();
     const response = await apiFetch("/api/system/backup/export", {
       method: "HEAD",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!response.ok) {
       const code = response.headers.get("X-Artex-Error-Code") ?? (response.status === 409 ? "backup_busy" : undefined);
@@ -454,15 +490,25 @@ export const api = {
     a.click();
     a.remove();
   },
-  restoreBackup: (file: File) =>
-    http<{ ok: boolean; restore_id: string; version: string; created_at: string }>("/system/backup/restore", {
+  restoreBackup: (file: File, passphrase: string) => {
+    if (!passphrase) {
+      return http<{ ok: boolean; restore_id: string; version: string; created_at: string }>("/system/backup/restore", {
+        method: "POST",
+        body: file,
+        headers: { "Content-Type": "application/octet-stream" },
+      });
+    }
+    const body = new FormData();
+    body.append("passphrase", passphrase);
+    body.append("backup", file);
+    return http<{ ok: boolean; restore_id: string; version: string; created_at: string }>("/system/backup/restore", {
       method: "POST",
-      body: file,
-      headers: { "Content-Type": "application/octet-stream" },
-    }),
+      body,
+    });
+  },
 
   // ---- auth ----
-  authStatus: () => get<{ initialized: boolean }>("/auth/status"),
+  authStatus: () => get<{ initialized: boolean; authenticated: boolean }>("/auth/status"),
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
   initPassword: (password: string) => post<{ token: string }>("/auth/init", { password }),
   changePassword: (oldPassword: string, newPassword: string) =>
@@ -706,10 +752,8 @@ export const api = {
   taskFileDownload: async (id: string, path: string, archive = false) => {
     const action = archive ? "archive" : "download";
     if (!MOCK) {
-      const token = getToken();
       const response = await apiFetch(`/api/tasks/${id}/files/${action}?path=${encodeURIComponent(path)}`, {
         method: "HEAD",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!response.ok) throw new Error(response.status === 404 ? "taskFiles.unavailable" : "taskFiles.failed");
     }
@@ -735,10 +779,8 @@ export const api = {
     if (MOCK) return { uploaded: files.length };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
-    const token = getToken();
     const r = await apiFetch(`/api/workspace/upload?path=${encodeURIComponent(dir)}`, {
       method: "POST",
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(`Upload failed: ${r.status}`);
@@ -750,9 +792,7 @@ export const api = {
     if (MOCK) {
       blob = new Blob([`(demo) Sample download content for ${path}.`], { type: "text/plain" });
     } else {
-      const token = getToken();
       const r = await apiFetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
       if (!r.ok) throw new Error(`Download failed: ${r.status}`);
       contentDisposition = r.headers.get("Content-Disposition") ?? "";
@@ -929,9 +969,7 @@ export const api = {
     } else if (opts.scope === "filtered" && opts.filters) {
       for (const [k, v] of findingFilterParams(opts.filters)) p.set(k, v);
     }
-    const token = getToken();
     const r = await apiFetch(`/api/exploration/findings/export?${p.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`export: ${r.status}`);
     const blob = await r.blob();
@@ -1007,10 +1045,8 @@ export const api = {
     side: "request" | "response",
     contextTask?: string,
   ) => {
-    const token = getToken();
     const response = await apiFetch(
       `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
     );
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: "Download failed" }));
@@ -1360,9 +1396,7 @@ export const api = {
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
   report: async (task?: string) => {
     if (MOCK) return mockReport(task);
-    const token = getToken();
     const r = await apiFetch(`/api/report${tq(task)}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`report: ${r.status}`);
     return r.text();
@@ -1388,10 +1422,8 @@ export const api = {
       };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
-    const token = getToken();
     const r = await apiFetch(`/api/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
       method: "POST",
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(`Upload failed: ${r.status} ${await r.text()}`);
@@ -1648,11 +1680,9 @@ export const api = {
     if (MOCK) return { name: file.name.replace(/\.zip$/i, ""), files: 1 };
     const fd = new FormData();
     fd.append("file", file);
-    const token = getToken();
     const r = await apiFetch(`/api/skills/upload${overwrite ? "?overwrite=true" : ""}`, {
       method: "POST",
       body: fd,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body?.error || `Upload failed (${r.status})`);
@@ -1764,21 +1794,17 @@ export const api = {
   // ---- intercept tool-config (global tool interception scope) ----
   interceptGetToolConfig: async (): Promise<{ enabled_tools: string[] }> => {
     if (MOCK) return { enabled_tools: ["bash"] };
-    const token = getToken();
     const r = await apiFetch("/api/intercept/tool-config", {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(await r.text());
     return r.json();
   },
   interceptSetToolConfig: async (enabledTools: string[]): Promise<void> => {
     if (MOCK) return;
-    const token = getToken();
     const r = await apiFetch("/api/intercept/tool-config", {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ enabled_tools: enabledTools }),
     });

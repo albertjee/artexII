@@ -1713,3 +1713,11 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     duration_ms BIGINT NOT NULL DEFAULT 0,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Local commit markers reconcile database transactions with filesystem recovery.
+CREATE TABLE IF NOT EXISTS local_operation_commits (
+    kind TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    committed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, operation_id)
+);

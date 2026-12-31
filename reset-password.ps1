@@ -66,6 +66,8 @@ INSERT INTO settings(key, value)
 SELECT 'auth.password_hash', crypt(convert_from(decode(encoded, 'base64'), 'UTF8'), gen_salt('bf', 10))
 FROM artex_reset_input
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+INSERT INTO settings(key, value) VALUES ('auth.session_version', gen_random_uuid()::text)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
 COMMIT;
 '@ -f [Convert]::ToBase64String($bytes), $encodingGuard
 

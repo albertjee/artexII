@@ -31,7 +31,7 @@ type PathPrefixMove struct{ From, FromSeparator, To, ToSeparator string }
 
 // backupSkippedTables are neither exported nor replaced: server_logs is this
 // process's own runtime log ring, not data worth migrating.
-var backupSkippedTables = map[string]bool{"server_logs": true}
+var backupSkippedTables = map[string]bool{"server_logs": true, "local_operation_commits": true}
 
 // tableColumnsSQL lists every ordinary table of the application schema with its
 // writable columns. Generated columns cannot be COPY'd in, so they are left out.
@@ -110,6 +110,14 @@ WHERE deleted_at IS NULL
 // with a function that writes the table's COPY text data and returns its row
 // count; emit records the count itself.
 func (d *DB) DumpTables(ctx context.Context, emit func(BackupTable, func(io.Writer) (int64, error)) error) error {
+	return d.dumpTables(ctx, false, emit)
+}
+
+func (d *DB) DumpPortableTables(ctx context.Context, emit func(BackupTable, func(io.Writer) (int64, error)) error) error {
+	return d.dumpTables(ctx, true, emit)
+}
+
+func (d *DB) dumpTables(ctx context.Context, portable bool, emit func(BackupTable, func(io.Writer) (int64, error)) error) error {
 	return d.withPgx(ctx, func(conn *pgx.Conn) error {
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
@@ -122,6 +130,9 @@ func (d *DB) DumpTables(ctx context.Context, emit func(BackupTable, func(io.Writ
 		}
 		for _, table := range tables {
 			statement := fmt.Sprintf("COPY %s (%s) TO STDOUT", ident(table.Name), columnList(table.Columns))
+			if portable {
+				statement = portableCopySQL(table)
+			}
 			copyTo := func(w io.Writer) (int64, error) {
 				tag, err := tx.Conn().PgConn().CopyTo(ctx, w, statement)
 				return tag.RowsAffected(), err
@@ -193,6 +204,11 @@ type foreignKey struct{ table, name, definition string }
 // Both only need table ownership, unlike session_replication_role, which needs
 // superuser. Serial sequences are moved past the restored ids.
 func (d *DB) RestoreTables(ctx context.Context, tables []RestoreTable, move PathPrefixMove) error {
+	return d.RestoreTablesForOperation(ctx, tables, move, "", false)
+}
+
+// RestoreTablesForOperation commits the restore marker with the replaced tables.
+func (d *DB) RestoreTablesForOperation(ctx context.Context, tables []RestoreTable, move PathPrefixMove, restoreID string, portable bool) error {
 	return d.withPgx(ctx, func(conn *pgx.Conn) error {
 		tx, err := conn.Begin(ctx)
 		if err != nil {
@@ -201,6 +217,11 @@ func (d *DB) RestoreTables(ctx context.Context, tables []RestoreTable, move Path
 		defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, schemaMigrationLockKey); err != nil {
 			return fmt.Errorf("coordinate with schema migration: %w", err)
+		}
+		if restoreID != "" {
+			if _, err := tx.Exec(ctx, localOperationLockSQL, "restore", restoreID); err != nil {
+				return err
+			}
 		}
 		current, err := queryTables(ctx, tx)
 		if err != nil {
@@ -232,6 +253,11 @@ func (d *DB) RestoreTables(ctx context.Context, tables []RestoreTable, move Path
 				return fmt.Errorf("disable trigger %s: %w", name, err)
 			}
 		}
+		if portable {
+			if _, err := tx.Exec(ctx, "CREATE TEMP TABLE artex_local_settings ON COMMIT DROP AS SELECT * FROM settings WHERE key IN ('auth.password_hash', 'auth.http_basic')"); err != nil {
+				return err
+			}
+		}
 		if len(names) > 0 {
 			if _, err := tx.Exec(ctx, "TRUNCATE "+strings.Join(names, ", ")); err != nil {
 				return fmt.Errorf("clear current data: %w", err)
@@ -240,6 +266,14 @@ func (d *DB) RestoreTables(ctx context.Context, tables []RestoreTable, move Path
 		for _, table := range tables {
 			if err := copyIn(ctx, tx, table); err != nil {
 				return fmt.Errorf("restore table %s: %w", table.Name, err)
+			}
+		}
+		if portable {
+			if _, err := tx.Exec(ctx, "DELETE FROM settings WHERE key IN ('auth.password_hash','auth.http_basic')"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO settings SELECT * FROM artex_local_settings"); err != nil {
+				return err
 			}
 		}
 		if move.From != "" && (move.From != move.To || move.FromSeparator != move.ToSeparator) {
@@ -282,6 +316,14 @@ WHERE deleted_at IS NULL
 		}
 		if err := resetSequences(ctx, tx); err != nil {
 			return err
+		}
+		if restoreID != "" {
+			if _, err := tx.Exec(ctx, "INSERT INTO settings(key,value) VALUES ($1,gen_random_uuid()::text) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()", adminSessionKey); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, recordLocalOperationCommitSQL, "restore", restoreID); err != nil {
+				return err
+			}
 		}
 		return tx.Commit(ctx)
 	})

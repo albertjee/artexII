@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
@@ -32,6 +33,7 @@ export function BackupCard() {
   const [file, setFile] = React.useState<File | null>(null);
   const [uploading, setUploading] = React.useState(false);
   const [restarting, setRestarting] = React.useState(false);
+  const [restorePassphrase, setRestorePassphrase] = React.useState("");
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
@@ -82,7 +84,8 @@ export function BackupCard() {
     setFile(null);
     setUploading(true);
     try {
-      const res = await api.restoreBackup(selected);
+      const res = await api.restoreBackup(selected, restorePassphrase);
+      setRestorePassphrase("");
       setUploading(false);
       await waitForRestore(res.restore_id);
     } catch (e) {
@@ -121,6 +124,9 @@ export function BackupCard() {
           <p className="text-xs text-muted-foreground">{t("settings.backup.pending")}</p>
         ) : null}
 
+        {last?.reconnect?.length ? (
+          <p className="text-xs text-muted-foreground">Review and reconnect {last.reconnect.join(", ")}.</p>
+        ) : null}
         {busy ? (
           <div className="space-y-1.5">
             <Progress value={100} className="animate-pulse" />
@@ -142,16 +148,26 @@ export function BackupCard() {
           <input
             ref={inputRef}
             type="file"
-            accept=".zst,.tar.zst"
+            accept=".zst,.tar.zst,.age"
             className="hidden"
             onChange={(e) => {
               setFile(e.target.files?.[0] ?? null);
+              setRestorePassphrase("");
               e.target.value = "";
             }}
           />
         </div>
 
-        <p className="text-xs text-muted-foreground">{t("settings.backup.note")}</p>
+        <p className="text-xs text-muted-foreground">
+          Portable backups omit login and integration credentials. Task content and captured evidence may still be sensitive. After restoring, sign in again and check the result here.
+        </p>
+        <form action="/api/system/backup/export/full" method="post" className="flex flex-wrap items-end gap-2">
+          <label className="flex flex-col gap-1 text-xs">
+            Full backup passphrase
+            <Input name="passphrase" type="password" autoComplete="new-password" minLength={12} required disabled={busy} />
+          </label>
+          <Button variant="outline" size="sm" type="submit" disabled={busy}>Download encrypted full backup</Button>
+        </form>
       </CardContent>
 
       <AlertDialog open={file !== null} onOpenChange={(open) => (open ? null : setFile(null))}>
@@ -162,9 +178,15 @@ export function BackupCard() {
               {t("settings.backup.confirmBody", { name: file?.name ?? "" })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {file?.name.toLowerCase().endsWith(".age") && (
+            <label className="flex flex-col gap-1 text-sm">
+              Backup passphrase
+              <Input type="password" value={restorePassphrase} onChange={(event) => setRestorePassphrase(event.target.value)} />
+            </label>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("settings.backup.cancel")}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={restore}>
+            <AlertDialogAction variant="destructive" onClick={restore} disabled={file?.name.toLowerCase().endsWith(".age") && !restorePassphrase}>
               {t("settings.backup.confirm")}
             </AlertDialogAction>
           </AlertDialogFooter>

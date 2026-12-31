@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { apiFetch } from "@/lib/api";
-import { auth } from "@/lib/auth";
 
 function AuthenticatedImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) {
   const { ui, liveUI } = useUITranslation();
@@ -37,11 +36,9 @@ function AuthenticatedImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTML
       };
     }
 
-    const token = auth.getToken();
     setCaptureTimestamp(null);
     apiFetch(imageSrc, {
       credentials: "same-origin",
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
       .then((response) => {
         if (!response.ok) throw new Error(liveUI("screen.3cb4ca5e3686db", { v0: response.status }));

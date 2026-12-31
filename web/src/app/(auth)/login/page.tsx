@@ -43,19 +43,12 @@ export default function LoginPage() {
   }, [termsOpen]);
 
   useEffect(() => {
-    // If already logged in, go straight to the main UI (static export has no middleware to do this redirect).
-    const token = auth.getToken();
-    if (token) {
-      // localStorage may still hold credentials while the cookie is gone. Sync first, then issue a fresh request,
-      // so the server guard or route cache doesn't bounce the redirect back to a login page still in the checking state.
-      auth.setToken(token);
-      window.location.replace("/function/tasks");
-      return;
-    }
+    auth.clearLegacyStorage();
     api
       .authStatus()
-      .then(({ initialized }) => {
-        if (!initialized) router.replace("/setup");
+      .then(({ initialized, authenticated }) => {
+        if (authenticated) router.replace("/function/tasks");
+        else if (!initialized) router.replace("/setup");
       })
       .catch(() => setError("auth.backendUnavailable"))
       .finally(() => setChecking(false));
@@ -70,8 +63,7 @@ export default function LoginPage() {
     setLoading(true);
     setError("");
     try {
-      const { token } = await api.login("ARTEX", password);
-      auth.setToken(token);
+      await api.login("ARTEX", password);
       window.location.replace("/function/tasks");
     } catch {
       setError("auth.invalidCredentials");

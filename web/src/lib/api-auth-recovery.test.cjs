@@ -15,6 +15,7 @@ function client(fetch) {
   const location = {
     href: "http://localhost/function/tasks/?page=2",
     hostname: "localhost",
+    origin: "http://localhost",
     reload: () => state.reloads++,
   };
   const document = { cookie: "artex_token=original-admin-token" };
@@ -73,7 +74,7 @@ test("expired Basic gate reloads the current tab and preserves the admin session
   const c = client(async () => gateFailure());
   await assert.rejects(c.http("/version"), /Access verification has expired/);
   assert.equal(c.state.reloads, 1);
-  assert.equal(c.state.requests[0][1].headers.Authorization, "Bearer original-admin-token");
+  assert.equal(c.state.requests[0][1].headers.Authorization, undefined);
   assertSessionPreserved(c);
 });
 
@@ -156,6 +157,8 @@ test("SSE failures probe the same-origin gate once for concurrent streams", asyn
   const c = client(async () => gateFailure());
   const first = c.openSSE("/api/logs/stream");
   const second = c.openSSE("/api/update/stream");
+  assert.equal(first.url, "/api/logs/stream");
+  assert.equal(second.url, "/api/update/stream");
   first.listeners.error();
   second.listeners.error();
   await tick();
@@ -167,7 +170,7 @@ test("SSE failures probe the same-origin gate once for concurrent streams", asyn
 
 test("ordinary SSE disconnects and network errors do not reload the page", async () => {
   for (const fetch of [
-    async () => new Response('{"initialized":true}'),
+    async () => new Response('{"initialized":true,"authenticated":true}'),
     async () => {
       throw new TypeError("network unavailable");
     },
@@ -184,9 +187,9 @@ test("ordinary SSE disconnects and network errors do not reload the page", async
   }
 });
 
-test("a fresh document resumes API requests with the original admin token", async () => {
+test("a fresh document uses its server-managed admin cookie", async () => {
   const c = client(async () => new Response('{"version":"test"}'));
   assert.equal((await c.api.version()).version, "test");
-  assert.equal(c.state.requests[0][1].headers.Authorization, "Bearer original-admin-token");
+  assert.equal(c.state.requests[0][1].headers.Authorization, undefined);
   assert.equal(c.state.reloads, 0);
 });

@@ -1,11 +1,15 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,58 +91,121 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	return buf, nil
 }
 
-// signJWT issues a 7-day HS256 token for user ARTEX.
-func signJWT(key []byte) (string, error) {
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
-		Subject:   "ARTEX",
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
-		IssuedAt:  jwt.NewNumericDate(time.Now()),
-	}).SignedString(key)
+const adminCookie = "artex_token"
+
+func signJWT(key []byte, sessionVersion ...string) (string, error) {
+	claims := jwt.RegisteredClaims{
+		Subject: "ARTEX", ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
+		IssuedAt: jwt.NewNumericDate(time.Now()),
+	}
+	if len(sessionVersion) != 0 {
+		claims.ID = sessionVersion[0]
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
 }
 
-// verifyJWT returns true when tokenStr is a valid, non-expired HS256 token.
-func verifyJWT(tokenStr string, key []byte) bool {
-	t, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method")
-		}
+func parseAdminToken(tokenStr string, key []byte) (*jwt.RegisteredClaims, bool) {
+	claims := &jwt.RegisteredClaims{}
+	token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
 		return key, nil
-	})
-	return err == nil && t.Valid
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
+	valid := err == nil && token.Valid && claims.Subject == "ARTEX" && len(claims.Audience) == 0
+	return claims, valid
 }
 
-// extractToken reads the JWT from Authorization: Bearer header,
-// artex_token cookie, or ?token= query param (for SSE connections).
+func verifyJWT(tokenStr string, key []byte) bool {
+	_, valid := parseAdminToken(tokenStr, key)
+	return valid
+}
+
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
+	if c, err := r.Cookie(adminCookie); err == nil {
 		return c.Value
 	}
-	return r.URL.Query().Get("token")
+	return ""
 }
 
-// requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and the Basic Auth gate check are exempt.
+func adminCookieResponse(w http.ResponseWriter, r *http.Request, token string) {
+	maxAge := int(jwtTTL.Seconds())
+	if token == "" {
+		maxAge = -1
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: adminCookie, Value: token, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Secure: r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+	})
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+func sameOriginMutation(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	site := r.Header.Get("Sec-Fetch-Site")
+	// The browser supplies this signal before a same-origin reverse proxy rewrites Host.
+	if site == "same-origin" {
+		return true
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return site != "cross-site" && site != "same-site"
+	}
+	u, err := url.Parse(origin)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host)
+}
+
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// CORS controls reads. Check browser origins separately for cookie-authenticated writes.
+		if !sameOriginMutation(r) {
+			writeErr(w, http.StatusForbidden, "cross-origin requests cannot change application state")
+			return
+		}
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/basic-auth/check" {
 			h.ServeHTTP(w, r)
 			return
 		}
-		tok := extractToken(r)
-		if tok == "" {
+		claims, valid := parseAdminToken(extractToken(r), s.jwtKey)
+		if !valid && isAdminStream(r) {
+			claims, valid = s.parseStreamTicket(r)
+		}
+		if !valid {
 			writeProductError(w, 401, "unauthorized", "unauthorized", nil)
 			return
 		}
-		if !verifyJWT(tok, s.jwtKey) {
+		if s.m == nil || s.m.pg == nil {
+			writeProductError(w, 503, "data_unavailable", errDataSourceUnavailable, nil)
+			return
+		}
+		version, err := s.m.pg.AdminSessionVersion(r.Context())
+		if err != nil {
+			writeProductError(w, 503, "data_unavailable", errDataSourceUnavailable, nil)
+			return
+		}
+		if claims.ID != version {
 			writeProductError(w, 401, "token_expired", "token is invalid or expired", nil)
 			return
 		}
+		if isAdminStream(r) {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			// Revalidate live streams after web rotation or a reset by a separate process.
+			go s.watchStreamSession(ctx, cancel, claims.ID, claims.ExpiresAt.Time)
+			r = r.WithContext(ctx)
+		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
+	adminCookieResponse(w, r, "")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GET /api/auth/status — reports whether the admin password has been initialised.
@@ -150,12 +217,20 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	hash, _, err := pg.GetSetting(authPassKey)
+	hash, version, err := pg.AdminCredentials(r.Context())
 	if err != nil {
 		writeProductError(w, 503, "data_unavailable", errDataSourceUnavailable, nil)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"initialized": hash != ""})
+	w.Header().Set("Cache-Control", "no-store")
+	claims, valid := parseAdminToken(extractToken(r), s.jwtKey)
+	authenticated := hash != "" && valid && claims.ID == version
+	if !authenticated {
+		adminCookieResponse(w, r, "")
+	} else if cookie, err := r.Cookie(adminCookie); err == nil && cookie.Value == extractToken(r) {
+		adminCookieResponse(w, r, cookie.Value)
+	}
+	writeJSON(w, 200, map[string]any{"initialized": hash != "", "authenticated": authenticated})
 }
 
 // POST /api/auth/init — sets the password for the first time; rejected if already set.
@@ -164,7 +239,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	existing, _, err := pg.GetSetting(authPassKey)
+	existing, version, err := pg.AdminCredentials(r.Context())
 	if err != nil {
 		writeProductError(w, 503, "data_unavailable", errDataSourceUnavailable, nil)
 		return
@@ -204,11 +279,12 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 403, "password_already_set", "password already set", nil)
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := signJWT(s.jwtKey, version)
 	if err != nil {
 		writeProductError(w, 500, "token_failed", "token generation failed", nil)
 		return
 	}
+	adminCookieResponse(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 
@@ -220,7 +296,8 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	if !verifyJWT(extractToken(r), s.jwtKey) {
+	claims, valid := parseAdminToken(extractToken(r), s.jwtKey)
+	if !valid {
 		writeProductError(w, 401, "unauthorized", "unauthorized", nil)
 		return
 	}
@@ -241,12 +318,16 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 400, code, msg, params)
 		return
 	}
-	hash, ok, err := pg.GetSetting(authPassKey)
+	hash, version, err := pg.AdminCredentials(r.Context())
 	if err != nil {
 		writeProductError(w, 503, "data_unavailable", errDataSourceUnavailable, nil)
 		return
 	}
-	if !ok || hash == "" {
+	if claims.ID != version {
+		writeProductError(w, 401, "token_expired", "token is invalid or expired", nil)
+		return
+	}
+	if hash == "" {
 		writeProductError(w, 403, "password_not_initialized", "password not initialized; set a password first", nil)
 		return
 	}
@@ -259,11 +340,22 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 500, "password_hash_failed", "password hashing failed", nil)
 		return
 	}
-	if err := pg.SetSetting(authPassKey, string(newHash)); err != nil {
-		writeProductError(w, 500, "save_failed", "save failed: "+err.Error(), nil)
+	version, err = pg.RotateAdminPassword(r.Context(), hash, string(newHash))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeProductError(w, 409, "current_password_incorrect", "password changed; sign in again", nil)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	if err != nil {
+		writeProductError(w, 500, "save_failed", "save failed", nil)
+		return
+	}
+	tok, err := signJWT(s.jwtKey, version)
+	if err != nil {
+		writeProductError(w, 500, "token_failed", "token generation failed", nil)
+		return
+	}
+	adminCookieResponse(w, r, tok)
+	writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 }
 
 // POST /api/auth/login — validates username/password and returns a JWT.
@@ -284,12 +376,12 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 401, "invalid_credentials", "incorrect username or password", nil)
 		return
 	}
-	hash, ok, err := pg.GetSetting(authPassKey)
+	hash, version, err := pg.AdminCredentials(r.Context())
 	if err != nil {
 		writeProductError(w, 503, "data_unavailable", errDataSourceUnavailable, nil)
 		return
 	}
-	if !ok || hash == "" {
+	if hash == "" {
 		writeProductError(w, 403, "password_not_initialized", "password not initialized; set a password first", nil)
 		return
 	}
@@ -297,11 +389,12 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 401, "invalid_credentials", "incorrect username or password", nil)
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := signJWT(s.jwtKey, version)
 	if err != nil {
 		writeProductError(w, 500, "token_failed", "token generation failed", nil)
 		return
 	}
+	adminCookieResponse(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 

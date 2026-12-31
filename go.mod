@@ -3,6 +3,7 @@ module github.com/Autumn-27/artex
 go 1.26.10
 
 require (
+	filippo.io/age v1.4.0
 	github.com/Autumn-27/norma v0.4.3
 	github.com/andybalholm/brotli v1.2.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -20,6 +21,7 @@ require (
 )
 
 require (
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
 	github.com/aymerick/douceur v0.2.0 // indirect
 	github.com/creack/pty v1.1.24 // indirect

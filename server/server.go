@@ -811,6 +811,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
 	mux.HandleFunc("POST /api/auth/init", s.authInit)
 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.authLogout)
+	mux.HandleFunc("POST /api/stream-ticket", s.issueStreamTicket)
 	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
 	mux.HandleFunc("GET /api/basic-auth/check", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -840,6 +842,7 @@ func (s *Server) Handler() http.Handler {
 	// One-click backup / restore (data migration). A restore replaces all data and restarts, so it is likewise open only to a logged-in administrator.
 	mux.HandleFunc("GET /api/system/backup/status", s.backupStatus)
 	mux.HandleFunc("GET /api/system/backup/export", s.backupExport)
+	mux.HandleFunc("POST /api/system/backup/export/full", s.backupFullExport)
 	mux.HandleFunc("POST /api/system/backup/restore", s.backupRestore)
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)

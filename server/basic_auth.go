@@ -136,6 +136,11 @@ func (s *Server) requireBasicAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// A ticket is issued through both authentication layers for one stream.
+		if _, valid := s.parseStreamTicket(r); valid {
+			next.ServeHTTP(w, r)
+			return
+		}
 		username, password, ok := r.BasicAuth()
 		if !ok || len(password) > maxPasswordBytes || username != cfg.Username ||
 			bcrypt.CompareHashAndPassword([]byte(cfg.PasswordHash), []byte(password)) != nil {

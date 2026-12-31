@@ -1565,6 +1565,10 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 }
 
 func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status string, queued bool, mode string, preservePosition bool, manualUntil *time.Time, preserveSchedule bool) error {
+	return m.commitTaskAdmission(id, expectedStatus, status, queued, mode, preservePosition, manualUntil, preserveSchedule, nil)
+}
+
+func (m *Manager) commitTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition bool, manualUntil *time.Time, preserveSchedule bool, rerun *intentRerun) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1584,7 +1588,17 @@ func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status stri
 	var stopReason string
 	var activeRunSeconds int64
 	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
+	queryRow := m.pg.QueryRow
+	var tx *sql.Tx
+	if rerun != nil {
+		tx, err = m.pg.BeginTx(rerun.ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		queryRow = tx.QueryRow
+	}
+	err = queryRow(`UPDATE tasks
 	SET status=$2,
 	    completed_at=CASE
 	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
@@ -1631,6 +1645,22 @@ func (m *Manager) applyTaskAdmissionWithSchedule(id, expectedStatus, status stri
 	}
 	if err != nil {
 		return err
+	}
+
+	if rerun != nil {
+		stage, err := rerun.apply(tx, m.dir)
+		if err != nil {
+			return err
+		}
+		if rerun.beforeCommit != nil {
+			rerun.beforeCommit()
+		}
+		if err := tx.Commit(); err != nil {
+			return errors.Join(err, stage.rollback())
+		}
+		if err := stage.commit(); err != nil {
+			log.Printf("[task] #%s remove staged rerun transcripts: %v", id, err)
+		}
 	}
 
 	m.mu.Lock()
@@ -2275,7 +2305,6 @@ type taskFileDeleteStage struct {
 // a same-filesystem staging directory. The trailing dash in the transcript
 // prefix is significant: exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
-	stage := &taskFileDeleteStage{}
 	var targets []string
 	taskDir := filepath.Join(dataDir, "tasks", taskID)
 	if _, err := os.Lstat(taskDir); err == nil {
@@ -2300,6 +2329,11 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		}
 		targets = append(targets, filepath.Join(transcriptDir, name))
 	}
+	return stageTaskPaths(dataDir, "task-"+taskID+"-", targets)
+}
+
+func stageTaskPaths(dataDir, prefix string, targets []string) (*taskFileDeleteStage, error) {
+	stage := &taskFileDeleteStage{}
 	if len(targets) == 0 {
 		stage.done = true
 		return stage, nil
@@ -2309,7 +2343,8 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return nil, err
 	}
-	stage.stageDir, err = os.MkdirTemp(parent, "task-"+taskID+"-")
+	var err error
+	stage.stageDir, err = os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return nil, err
 	}

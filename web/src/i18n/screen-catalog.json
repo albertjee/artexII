@@ -2079,5 +2079,6 @@
   "punctuation.f114611cd6": ": ",
   "punctuation.d6a4e79b56": "?",
   "punctuation.5432cbf694": "JSON(.json)",
-  "punctuation.b269e4a091": "“"
+  "punctuation.b269e4a091": "“",
+  "screen.rerunFresh": "Clear activity and transcripts on rerun"
 }

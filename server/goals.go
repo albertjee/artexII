@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -12,6 +13,8 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
+
+var errTaskAdmissionDeleting = errors.New("task is being deleted")
 
 type goalSpec struct {
 	Text      string
@@ -132,7 +135,11 @@ func (s *Server) admitTaskWhenScheduledWithGeneration(t *Task, mode string, requ
 	return s.admitTaskWhenScheduledWithGenerationChecked(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, requiredGeneration, true)
 }
 
-func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64, checkGeneration bool) (queued bool, err error) {
+func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64, checkGeneration bool) (bool, error) {
+	return s.admitTaskWithRerun(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, requiredGeneration, checkGeneration, nil)
+}
+
+func (s *Server) admitTaskWithRerun(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64, checkGeneration bool, rerun *intentRerun) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -153,10 +160,10 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 	// cannot revive that stale handle after StopTask clears its Engine maps.
 	current, exists := s.m.Task(t.ID)
 	if !exists || current != t || s.engine.IsDeleting(t.ID) {
-		return false, fmt.Errorf("task is being deleted")
+		return false, errTaskAdmissionDeleting
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		return false, fmt.Errorf("task is being deleted")
+		return false, errTaskAdmissionDeleting
 	}
 	defer s.engine.decInflight(t.ID)
 	lifecycle := t.lifecycleSnapshot()
@@ -205,7 +212,7 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
 	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
+		if err := s.m.commitTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false, nil, false, rerun); err != nil {
 			return false, err
 		}
 		s.startAdmittedTask(t, "resume")
@@ -230,17 +237,26 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 	// Install the execution barrier before reviving a terminal/paused task. Without
 	// this ordering, its already-running worker loops can claim the newly-opened
 	// intent in the gap between status=running and queued=true.
+	barrierInstalled := false
 	if shouldQueue || wasTerminal || wasPaused || wasQueued {
-		s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "Task is waiting for run admission",
-			"The task is waiting for the concurrency queue or for its admission state to be committed; this execution has stopped, and intents will only be claimed again once a run slot is obtained"))
+		pause := func() {
+			s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "Task is waiting for run admission",
+				"The task is waiting for the concurrency queue or for its admission state to be committed; this execution has stopped, and intents will only be claimed again once a run slot is obtained"))
+			barrierInstalled = true
+		}
+		if rerun != nil {
+			rerun.beforeCommit = pause
+		} else {
+			pause()
+		}
 	}
 
 	status := lifecycle.Status
 	if wasTerminal {
 		status = "running"
 	}
-	if err := s.m.applyTaskAdmissionWithSchedule(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, manualUntil, preserveSchedule); err != nil {
-		if !engineWasPaused && !wasPaused && !wasQueued {
+	if err := s.m.commitTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, manualUntil, preserveSchedule, rerun); err != nil {
+		if barrierInstalled && !engineWasPaused && !wasPaused && !wasQueued {
 			s.engine.Resume(t)
 		}
 		return false, err

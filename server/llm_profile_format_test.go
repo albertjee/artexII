@@ -25,6 +25,10 @@ func TestValidateLLMProfileFormat(t *testing.T) {
 			name:    "openai format against other endpoint is allowed",
 			profile: db.LLMProfile{Format: "openai", BaseURL: "https://api.openai.com/v1"},
 		},
+		{
+			name:    "Gemini hostname in another endpoint's path is allowed",
+			profile: db.LLMProfile{Format: "openai", BaseURL: "https://example.com/generativelanguage.googleapis.com"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

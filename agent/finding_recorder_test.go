@@ -106,3 +106,41 @@ func TestReportFindingAtomicContract(t *testing.T) {
 		t.Fatal("failed tool triggered reporter")
 	}
 }
+
+func TestFindingRedactionReachesPlannerTrigger(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("QA local fixture", "fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := NewToolSet(nil, "")
+	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
+	ts.SetFindingRecorder(evidence.New(d, nil, t.TempDir()))
+	var notice string
+	ts.SetNotifyFinding(func(_ int64, summary string) { notice = summary })
+	token := "qa-fixture-token-0123456"
+	summary := "Authorization: Bearer " + token
+	body, err := json.Marshal(map[string]string{"vulnclass": "fixture", "severity": "low", "summary": summary, "evidence": summary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := ts.addFinding().Call(t.Context(), body, nil)
+	if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
+		t.Fatalf("record: %v %s", err, res.Flatten())
+	}
+	var out db.RecordedFinding
+	if err = json.Unmarshal([]byte(strings.SplitN(res.Flatten(), "\n", 2)[1]), &out); err != nil {
+		t.Fatal(err)
+	}
+	finding, err := d.GetFinding(out.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(finding.Summary, token) || strings.Contains(finding.Evidence, token) {
+		t.Fatal("fixture token made it into the finding row")
+	}
+	if strings.Contains(notice, token) {
+		t.Fatal("fixture token was stripped from the finding row but passed unredacted to the planner trigger")
+	}
+}

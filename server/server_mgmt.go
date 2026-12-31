@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -1812,8 +1813,9 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 // with Gemini 3.x: the OpenAI-compatible endpoint drops thought signatures that
 // subsequent functionCall parts must replay. Native `gemini` format preserves them.
 func validateLLMProfileFormat(p *db.LLMProfile) error {
-	if strings.EqualFold(strings.TrimSpace(p.Format), "openai") &&
-		strings.Contains(strings.ToLower(p.BaseURL), "generativelanguage.googleapis.com") {
+	endpoint, err := url.Parse(strings.TrimSpace(p.BaseURL))
+	if err == nil && strings.EqualFold(strings.TrimSpace(p.Format), "openai") &&
+		strings.EqualFold(strings.TrimSuffix(endpoint.Hostname(), "."), "generativelanguage.googleapis.com") {
 		return errors.New(`Gemini endpoints require format "gemini" so thought signatures are preserved for tool calls`)
 	}
 	return nil

@@ -1343,7 +1343,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if iid <= 0 {
 				iid = t.ownerNode
 			}
-			t.notifyFinding(iid, a.Summary)
+			t.notifyFinding(iid, db.RedactFindingSecrets(a.Summary))
 		} else if t.notify != nil {
 			t.notify()
 		}

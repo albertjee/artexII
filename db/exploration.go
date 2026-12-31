@@ -348,6 +348,37 @@ WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
 	return n, nil
 }
 
+// ReopenRerunIntents selects the exact rerun targets under the admission
+// transaction. The new state becomes visible only after history staging.
+func (s *ExplorationStore) ReopenRerunIntents(tx *sql.Tx, id int64, batch, fresh bool) ([]int64, error) {
+	rows, err := tx.Query(`UPDATE exploration_nodes
+SET state='open', completed_at=NULL, blocked_reason=NULL, content_version=content_version+1
+WHERE exploration_id=$1 AND kind='intent'
+  AND (($2 AND state='blocked') OR (NOT $2 AND id=$3 AND state IN ('blocked','exhausted','stopped')))
+RETURNING id`, s.expID, batch, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var reopened int64
+		if err := rows.Scan(&reopened); err != nil {
+			return nil, err
+		}
+		ids = append(ids, reopened)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if fresh && len(ids) > 0 {
+		if _, err := tx.Exec(`DELETE FROM activity WHERE exploration_id=$1 AND node_id=ANY($2::bigint[])`, s.expID, ids); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
 // ResetIntentHistory removes recorded activity for one intent so a fresh rerun
 // starts from a clean transcript instead of replaying poisoned tool-call parts
 // (for example, signatures captured under a broken provider format).

@@ -16,7 +16,7 @@ const findingIDGuidance = "\n\n**Finding ID conventions**: finding_id is the sta
 var FindingTrafficBindingEnabled func() bool
 
 func findingTrafficBindingEnabled() bool {
-	return FindingTrafficBindingEnabled != nil && FindingTrafficBindingEnabled()
+	return db.RequireFindingTraffic() || (FindingTrafficBindingEnabled != nil && FindingTrafficBindingEnabled())
 }
 
 // Applied after ToolResolve: user descriptions and prompts remain intact, while
@@ -59,6 +59,9 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 		case "get_finding_traffic", "bind_finding_traffic", "list_findings", "list_task_findings", "node_detail", "get_task_node_detail", "update_finding_report":
 			note = findingIDGuidance
 		}
+		if tool.Name() == "report_finding" && db.RequireFindingTraffic() {
+			note = "\nThe server requires a bound HTTP exchange at finding creation. Provide an existing verified traffic reference or a matching evidence hint."
+		}
 		if note != "" {
 			out[i] = DecorateTool(tool, tool.Description()+note, tool.InputSchema())
 		}
@@ -78,6 +81,9 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 	}
 	if guidance != "" || has["get_finding_traffic"] || has["update_finding_report"] {
 		guidance += "\n\n**Traffic ID convention**: the traffic ID shown/copied on the traffic page is the id returned by traffic_search, and is also the raw string used by traffic_get(id) and traffic_refs[].traffic_id. It is not a list row number and does not change with pagination, sorting or filtering. When the user hands over a full ID, prefer reading and verifying it directly with traffic_get; do not rewrite, truncate or guess the ID. When a report cites traffic evidence, keep the corresponding full ID so that it can be looked up from the traffic page." + findingIDGuidance
+	}
+	if db.RequireFindingTraffic() && has["report_finding"] {
+		guidance += "\n\nThis server requires a bound HTTP exchange when creating a finding. The tool rejects findings with no verified reference."
 	}
 	return out, guidance
 }

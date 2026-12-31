@@ -9,7 +9,7 @@ import (
 func TestRedactFindingSecrets(t *testing.T) {
 	in := `Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.eyJ1c2VyIjoiYWRtaW4ifQ.signature123` +
 		` and token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig456`
-	out := redactFindingSecrets(in)
+	out := RedactFindingSecrets(in)
 	if strings.Contains(out, "eyJ") || strings.Contains(out, "signature123") || strings.Contains(out, "sig456") {
 		t.Fatalf("secret leaked in redacted text: %s", out)
 	}
@@ -17,7 +17,7 @@ func TestRedactFindingSecrets(t *testing.T) {
 		t.Fatalf("unexpected redaction result: %s", out)
 	}
 	opaque := "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345"
-	if got := redactFindingSecrets(opaque); !strings.Contains(got, "Bearer [REDACTED]") {
+	if got := RedactFindingSecrets(opaque); !strings.Contains(got, "Bearer [REDACTED]") {
 		t.Fatalf("opaque bearer token not redacted: %s", got)
 	}
 }

@@ -338,14 +338,19 @@ type RecordedFinding struct {
 	Traffic   *FindingTraffic `json:"traffic"`
 }
 
+// RequireFindingTraffic reports whether new findings must have a captured exchange.
+func RequireFindingTraffic() bool {
+	return os.Getenv("ARTEX_REQUIRE_FINDING_TRAFFIC") == "1"
+}
+
 // ctx is the context of this transaction, passed in by the caller (rather than taking context.Background internally):
 // the push-event write newly added inside the transaction should likewise obey the caller's cancellation and timeout.
 func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
-	if os.Getenv("ARTEX_REQUIRE_FINDING_TRAFFIC") == "1" && len(prepared) == 0 {
+	if RequireFindingTraffic() && len(prepared) == 0 {
 		return nil, errors.New("finding requires bound recorded HTTP traffic (ARTEX_REQUIRE_FINDING_TRAFFIC=1); bind traffic_refs or capture the HTTP exchange")
 	}
-	in.Summary = redactFindingSecrets(in.Summary)
-	in.Evidence = redactFindingSecrets(in.Evidence)
+	in.Summary = RedactFindingSecrets(in.Summary)
+	in.Evidence = RedactFindingSecrets(in.Evidence)
 	if err := LockTaskEvidenceTx(tx, in.TaskID); err != nil {
 		return nil, err
 	}

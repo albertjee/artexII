@@ -569,6 +569,17 @@ func TestCustomToolDefinitionIsReviewed(t *testing.T) {
 	})
 }
 
+// A call that cannot be quoted safely is blocked with the reason, not held.
+func TestUnsafeCommandCallReportsTheReason(t *testing.T) {
+	d := gateDB(t)
+	addExecTool(t, d, "gate_quoted", "command", `{"command":"echo \"{word}\""}`, `{}`)
+	g, _ := newGate(t, d, map[string]string{"llm_judge_enabled": "false", "llm_judge_ask_timeout_seconds": "1"})
+	blocked, message, _ := g.Hooks().PreToolUse(t.Context(), "gate_quoted", json.RawMessage(`{"word":"x"}`))
+	if !blocked || !strings.Contains(message, "inside quotes") {
+		t.Fatalf("blocked=%v message=%q", blocked, message)
+	}
+}
+
 func TestMonitorIsReviewedLikeBash(t *testing.T) {
 	g := New()
 	g.Hooks().PreToolUse(context.Background(), "Monitor", json.RawMessage(cmdInput))

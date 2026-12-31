@@ -10,12 +10,14 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"regexp"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/hook"
 	"github.com/Autumn-27/norma/tool"
 )
@@ -128,7 +130,12 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	input, err := g.interceptor.ReviewArguments(call.ToolName, call.Input)
 	if err != nil {
 		log.Printf("[guard] cannot review %s: %v", call.ToolName, err)
-		return g.block(call.ToolName, systemBlockMessage("the tool definition could not be loaded for review"), "")
+		// A refusal says what to fix; other errors may hold internal details.
+		reason := "the tool definition could not be loaded for review"
+		if refused := (*toolguard.RefusedError)(nil); errors.As(err, &refused) {
+			reason = refused.Error()
+		}
+		return g.block(call.ToolName, systemBlockMessage(reason), "")
 	}
 	ev = call
 	ev.Input = input

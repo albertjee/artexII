@@ -356,7 +356,10 @@ func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, pa
 	if strings.TrimSpace(spec.Command) == "" {
 		return actool.Errorf("command is empty"), nil
 	}
-	cmd := renderTemplate(spec.Command, params, shellQuote)
+	cmd, err := toolguard.RenderCommand(spec.Command, params)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	// Reuse the resource-capped underlying run that Bash uses: it inherits the safety
 	// floor / memory and timeout limits / proxy env / output overflow handling
 	// automatically. The tool sits alongside Bash and shares its internals; the model does
@@ -539,10 +542,8 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 
 func identity(s string) string { return s }
 
-// shellQuote quotes a value for safe interpolation into a command tool's shell.
-func shellQuote(s string) string { return toolguard.QuoteArg(s) }
-
 // renderTemplate replaces {name} placeholders with each param's rendered value.
+// Command tools go through toolguard.RenderCommand instead.
 func renderTemplate(tmpl string, params map[string]any, quote func(string) string) string {
 	values := make(map[string]string, len(params))
 	for k, v := range params {
@@ -552,13 +553,7 @@ func renderTemplate(tmpl string, params map[string]any, quote func(string) strin
 }
 
 // valToStr renders a param value: scalars as-is, arrays/objects as compact JSON.
-func valToStr(v any) string {
-	if sv, ok := scalarStr(v); ok {
-		return sv
-	}
-	b, _ := json.Marshal(v)
-	return string(b)
-}
+func valToStr(v any) string { return toolguard.ParamText(v) }
 
 // scalarStr returns (string, true) for scalar values, ("", false) for arrays/objects.
 func scalarStr(v any) (string, bool) {

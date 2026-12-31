@@ -3,7 +3,6 @@ package intercept
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/internal/toolguard"
@@ -20,7 +19,8 @@ type customDefinition struct {
 // ReviewArguments returns what rules, the judge and the approver see for a call.
 // For a custom command or script tool that is the definition together with the
 // parameters it will run with; every other call is returned unchanged. Execution
-// is not affected. An error means the call cannot be reviewed.
+// is not affected. An error means the call cannot be reviewed; a
+// *toolguard.RefusedError also means it would be refused at execution.
 func (i *Interceptor) ReviewArguments(name string, input []byte) ([]byte, error) {
 	if strings.HasPrefix(name, "mcp__") || !customToolKey.MatchString(name) {
 		return input, nil
@@ -42,7 +42,10 @@ func (i *Interceptor) ReviewArguments(name string, input []byte) ([]byte, error)
 	}
 	def.Kind, def.Rendered = t.Kind, ""
 	if t.Kind == "command" {
-		def.Rendered = renderCommand(def.Command, params)
+		// The same call the executor makes, so both render or both refuse.
+		if def.Rendered, err = toolguard.RenderCommand(def.Command, params); err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(map[string]any{"custom_tool": def, "params": params})
 }
@@ -76,32 +79,4 @@ func effectiveParams(schema, input []byte) (map[string]any, error) {
 		}
 	}
 	return params, nil
-}
-
-// renderCommand mirrors the server's renderTemplate with shell quoting; a server
-// test holds the two together.
-func renderCommand(template string, params map[string]any) string {
-	values := make(map[string]string, len(params))
-	for name, v := range params {
-		values[name] = toolguard.QuoteArg(paramText(v))
-	}
-	return toolguard.ExpandPlaceholders(template, values)
-}
-
-func paramText(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case bool:
-		return strconv.FormatBool(x)
-	case float64:
-		if x == float64(int64(x)) {
-			return strconv.FormatInt(int64(x), 10)
-		}
-		return fmt.Sprintf("%g", x)
-	}
-	b, _ := json.Marshal(v)
-	return string(b)
 }

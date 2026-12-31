@@ -527,16 +527,16 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 
 func identity(s string) string { return s }
 
-// shellQuote single-quotes a value for safe shell interpolation.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+// shellQuote quotes a value for safe interpolation into a command tool's shell.
+func shellQuote(s string) string { return toolguard.QuoteArg(s) }
 
 // renderTemplate replaces {name} placeholders with each param's rendered value.
 func renderTemplate(tmpl string, params map[string]any, quote func(string) string) string {
-	out := tmpl
+	values := make(map[string]string, len(params))
 	for k, v := range params {
-		out = strings.ReplaceAll(out, "{"+k+"}", quote(valToStr(v)))
+		values[k] = quote(valToStr(v))
 	}
-	return out
+	return toolguard.ExpandPlaceholders(tmpl, values)
 }
 
 // valToStr renders a param value: scalars as-is, arrays/objects as compact JSON.

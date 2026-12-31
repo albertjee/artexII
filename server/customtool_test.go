@@ -76,7 +76,11 @@ func TestEnsureSchema(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
-	if got := shellQuote("a'b"); got != `'a'\''b'` {
+	want := `'a'\''b'`
+	if runtime.GOOS == "windows" {
+		want = "'a''b'"
+	}
+	if got := shellQuote("a'b"); got != want {
 		t.Fatalf("shellQuote(a'b) = %q", got)
 	}
 }

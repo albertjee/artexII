@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import urllib.parse
 import uuid
 
@@ -31,13 +32,79 @@ psql = (
 )
 
 
+def split_password(dsn):
+    """Return the DSN without its password, and the decoded password."""
+    url = urllib.parse.urlsplit(dsn)
+    if url.scheme not in ("postgres", "postgresql"):
+        raise SystemExit("ARTEX_TEST_ADMIN_DSN must be a postgres:// URL")
+    userinfo, at, host = url.netloc.rpartition("@")
+    user, _, password = userinfo.partition(":")
+    password = urllib.parse.unquote(password)
+    # Filter the raw query: re-encoding it would turn %20 into "+", which libpq
+    # does not read as a space.
+    kept = []
+    for item in url.query.split("&"):
+        key, _, value = item.partition("=")
+        if key == "password":
+            password = urllib.parse.unquote(value)
+        else:
+            kept.append(item)
+    url = url._replace(netloc=user + at + host, query="&".join(kept))
+    return urllib.parse.urlunsplit(url), password
+
+
+# The password goes to psql by environment so it never appears in argv or errors.
+public_admin, password = split_password(admin)
+psql_env = dict(os.environ, PGPASSWORD=password) if password else None
+
+
+def redact(text):
+    for secret in (password, urllib.parse.quote(password, safe="")):
+        if secret:
+            text = text.replace(secret, "********")
+    return text
+
+
 def database_sql(statement):
     subprocess.run(
-        [psql, "--dbname", admin, "-X", "-v", "ON_ERROR_STOP=1", "-c", statement],
+        [
+            psql,
+            "--dbname",
+            public_admin,
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            statement,
+        ],
         check=True,
         capture_output=True,
         text=True,
+        env=psql_env,
     )
+
+
+def drop_database(name):
+    """Drop a test database; return False when the server keeps refusing."""
+    force = f'DROP DATABASE "{name}" WITH (FORCE)'
+    plain = f'DROP DATABASE "{name}"'
+    # A non-superuser may not terminate every backend (autovacuum, for one), so
+    # retry, then wait for the sessions to leave and drop without FORCE.
+    for statement, wait in (
+        (force, 0),
+        (force, 1),
+        (plain, 2),
+        (plain, 5),
+        (plain, 10),
+    ):
+        time.sleep(wait)
+        try:
+            database_sql(statement)
+            return True
+        except subprocess.CalledProcessError as error:
+            reason = error.stderr.strip()
+    print(f"NOT DROPPED {name}: {reason}", flush=True)
+    return False
 
 
 def test_dsn(name):
@@ -57,7 +124,7 @@ packages = subprocess.check_output(
     cwd=root,
     text=True,
 ).splitlines()
-summary = {"passed": [], "failed": [], "skipped_subtests": []}
+summary = {"passed": [], "failed": [], "skipped_subtests": [], "not_dropped": []}
 with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
     for index, package in enumerate(packages):
         import_path, directory, internal, external = package.split("|")
@@ -103,10 +170,11 @@ with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
                     text=True,
                     timeout=100,
                 )
-                log = result.stdout + result.stderr
+                raw = result.stdout + result.stderr
+                log = redact(raw)
                 (output / (key + ".log")).write_text(log)
                 db_skipped = any(
-                    reason in log.lower()
+                    reason in raw.lower()
                     for reason in (
                         "postgres unavailable",
                         "no database config",
@@ -127,11 +195,13 @@ with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
                 summary["failed"].append(label)
                 print("FAIL (timeout)", label, flush=True)
             finally:
-                database_sql(f'DROP DATABASE "{database}" WITH (FORCE)')
+                if not drop_database(database):
+                    summary["not_dropped"].append(database)
 (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 print(
     f"{len(summary['passed'])} passed; {len(summary['failed'])} failed; "
-    f"{len(summary['skipped_subtests'])} reported skips",
+    f"{len(summary['skipped_subtests'])} reported skips; "
+    f"{len(summary['not_dropped'])} databases not dropped",
     flush=True,
 )
 raise SystemExit(1 if summary["failed"] else 0)

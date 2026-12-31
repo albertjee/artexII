@@ -33,6 +33,14 @@ npx tsc --noEmit
 npm run build:static
 ```
 
+### Local verification without Docker (Windows)
+
+```powershell
+.\verify-local.ps1 -AdminDsn "postgres://user:pass@127.0.0.1:5432/postgres?sslmode=disable"
+```
+
+Or with `make`: `make verify-local ARTEX_TEST_ADMIN_DSN=... PGBIN=...`. It runs `go vet`, `internal/englishguard`, and `ci/go-tests-isolated.py` with one fresh database per Go test; `PGBIN` points at a directory containing `psql` (for portable PostgreSQL). Unix-only tests are skipped on Windows.
+
 ### Docker Image & Implant Verification
 
 ```bash

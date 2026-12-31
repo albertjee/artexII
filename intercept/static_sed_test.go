@@ -9,6 +9,7 @@ import (
 )
 
 func TestStaticSedSnapshotsMatchNativeSed(t *testing.T) {
+	skipOnWindows(t, "native sed binary")
 	dir := t.TempDir()
 	source := "probe2_results.txt probe2_results.txt\nbodies2/a\naXb a.b\n"
 	path := filepath.Join(dir, "old.sh")
@@ -81,6 +82,7 @@ func TestStaticSedRejectsOpaqueOrUnsafeLayouts(t *testing.T) {
 	}
 }
 func TestStaticSedGeneratedInputAndBounds(t *testing.T) {
+	skipOnWindows(t, "native sed binary")
 	dir := t.TempDir()
 	in := reviewCommandForTest(t, dir, "cat > old.sh <<'SH'\necho old\nSH\nsed 's/old/new/' old.sh > new.sh; bash new.sh")
 	if in.ScriptCaptureStatus != "complete" || in.Scripts[0].Content != "echo new\n" {
@@ -114,6 +116,7 @@ func TestStaticSedPrefixAnalysisBound(t *testing.T) {
 }
 
 func TestTrustedSystemUtilityRejectsShadowedPath(t *testing.T) {
+	skipOnWindows(t, "Unix system utility names")
 	if !trustedSystemUtility("cat", "cat") {
 		t.Fatal("expected system cat to be trusted")
 	}

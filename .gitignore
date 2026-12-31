@@ -39,6 +39,7 @@ Thumbs.db
 
 # Single-binary build with the embedded frontend
 /artex
+/artex.exe
 # Intermediate files that one-click update leaves next to the executable
 # (staged binary / backup / failed version / upgrade marker)
 /artex.new

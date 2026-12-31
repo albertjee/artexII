@@ -1482,6 +1482,20 @@ func restoreRerunIntent(t *Task, before *db.Node) error {
 	return t.Store.SetIntentState(before.ID, before.State)
 }
 
+// clearFreshIntentHistory removes an intent's activity and worker transcript so
+// a fresh rerun does not replay tool-call parts produced by a broken provider.
+// Only called after the intent is reopened; the history drop is intentionally
+// irreversible (a rollback restores node state, not deleted transcript bytes).
+func (s *Server) clearFreshIntentHistory(t *Task, intentID int64) error {
+	if _, err := t.Store.ResetIntentHistory(intentID); err != nil {
+		return err
+	}
+	base := filepath.Join(s.m.dir, "transcripts", agent.WorkerSessionID(t.ExpID, intentID))
+	_ = os.Remove(base + ".jsonl")
+	_ = os.RemoveAll(base)
+	return nil
+}
+
 func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -1493,6 +1507,10 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad intent id")
 		return
 	}
+	var body struct {
+		Fresh bool `json:"fresh"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	if !s.engine.beginTaskOperation(t.ID) {
 		writeErr(w, 409, "task is being deleted; cannot rerun intents")
 		return
@@ -1511,6 +1529,12 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 	if !reopened {
 		writeErr(w, 409, "intent is not in a rerunnable state (only blocked/exhausted/stopped can be rerun)")
 		return
+	}
+	if body.Fresh {
+		if err := s.clearFreshIntentHistory(t, iid); err != nil {
+			writeErr(w, 500, "clear intent history: "+err.Error())
+			return
+		}
 	}
 	queued, err := s.admitTask(t, "resume")
 	if err != nil {
@@ -1533,6 +1557,10 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
+	var body struct {
+		Fresh bool `json:"fresh"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	if !s.engine.beginTaskOperation(t.ID) {
 		writeErr(w, 409, "task is being deleted; cannot rerun intents")
 		return
@@ -1554,6 +1582,14 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if body.Fresh && n > 0 {
+		for _, intent := range before {
+			if err := s.clearFreshIntentHistory(t, intent.ID); err != nil {
+				writeErr(w, 500, "clear intent history: "+err.Error())
+				return
+			}
+		}
 	}
 	queued := false
 	if n > 0 {

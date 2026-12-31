@@ -348,6 +348,18 @@ WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
 	return n, nil
 }
 
+// ResetIntentHistory removes recorded activity for one intent so a fresh rerun
+// starts from a clean transcript instead of replaying poisoned tool-call parts
+// (for example, signatures captured under a broken provider format).
+func (s *ExplorationStore) ResetIntentHistory(id int64) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM activity WHERE exploration_id=$1 AND node_id=$2`, s.expID, id)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func (s *ExplorationStore) SetIntentState(id int64, state string) error {
 	// terminal states stamp completed_at; reopening (back to open/running) clears it.
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"

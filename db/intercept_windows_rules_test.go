@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -178,7 +179,7 @@ func TestWindowsInterceptRulesSeededOnce(t *testing.T) {
 FROM intercept_rules WHERE name = $1`, r.name).Scan(&action, &timeoutEnabled, &timeoutSeconds, &timeoutAction, &commandOnly); err != nil {
 			t.Fatalf("%s: %v", r.name, err)
 		}
-		if commandOnly != (r.action == "deny") {
+		if !commandOnly || !strings.HasSuffix(r.name, commandToolsSuffix) {
 			t.Errorf("%s: command_only=%v", r.name, commandOnly)
 		}
 		if action != r.action || timeoutEnabled != (r.action == "ask") {
@@ -189,6 +190,89 @@ FROM intercept_rules WHERE name = $1`, r.name).Scan(&action, &timeoutEnabled, &t
 		}
 	}
 	checkOperatorChangesSurviveRestart(t, d, flag)
+}
+
+// A database seeded before the approval rules were limited to command tools is
+// updated once. A rule the operator changed or deleted is left alone.
+func TestWindowsAskRulesLimitedToCommandTools(t *testing.T) {
+	const flag = "intercept_windows_ask_command_only_v1"
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var asks []interceptSeedRule
+	for _, r := range windowsInterceptRules {
+		if r.action == "ask" {
+			asks = append(asks, r)
+		}
+	}
+	if len(asks) != 4 {
+		t.Fatalf("%d Windows ask rules, want 4", len(asks))
+	}
+	oldName := func(r interceptSeedRule) string { return strings.TrimSuffix(r.name, commandToolsSuffix) }
+	remove := func() {
+		for _, r := range windowsInterceptRules {
+			exec(`DELETE FROM intercept_rules WHERE name IN ($1, $2)`, r.name, oldName(r))
+		}
+		exec(`DELETE FROM settings WHERE key = $1`, flag)
+	}
+	t.Cleanup(func() {
+		remove()
+		exec(`DELETE FROM settings WHERE key = 'intercept_default_rules_windows_v1'`)
+		if err := d.seedBuiltins(); err != nil {
+			t.Error(err)
+		}
+	})
+	// The state the earlier version seeded: old names, not limited to commands.
+	remove()
+	for _, r := range asks {
+		exec(`INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, command_only)
+VALUES ($1, true, 70, 'tool_input', 'regex', $2, 'ask', false)`, oldName(r), r.pattern)
+	}
+	exec(`UPDATE intercept_rules SET enabled = false WHERE name = $1`, oldName(asks[0]))
+	exec(`UPDATE intercept_rules SET pattern = 'x' WHERE name = $1`, oldName(asks[1]))
+	exec(`UPDATE intercept_rules SET action = 'deny' WHERE name = $1`, oldName(asks[2]))
+	exec(`UPDATE intercept_rules SET name = 'operator renamed Windows rule' WHERE name = $1`, oldName(asks[3]))
+	t.Cleanup(func() { exec(`DELETE FROM intercept_rules WHERE name = 'operator renamed Windows rule'`) })
+	if err := d.seedBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(name string, wantRows int, wantCommandOnly bool) {
+		t.Helper()
+		var rows, commandOnly int
+		if err := d.QueryRow(`SELECT count(*), count(*) FILTER (WHERE command_only) FROM intercept_rules WHERE name = $1`,
+			name).Scan(&rows, &commandOnly); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if wantCommandOnly {
+			want = wantRows
+		}
+		if rows != wantRows || commandOnly != want {
+			t.Errorf("%s: rows=%d command_only=%d, want %d and %d", name, rows, commandOnly, wantRows, want)
+		}
+	}
+	check(asks[0].name, 1, true) // disabled, but otherwise as shipped
+	check(oldName(asks[0]), 0, false)
+	check(oldName(asks[1]), 1, false)
+	check(oldName(asks[2]), 1, false)
+	check("operator renamed Windows rule", 1, false)
+	check(asks[3].name, 0, false)
+	var enabled bool
+	if err := d.QueryRow(`SELECT enabled FROM intercept_rules WHERE name = $1`, asks[0].name).Scan(&enabled); err != nil || enabled {
+		t.Errorf("a disabled rule must stay disabled: enabled=%v err=%v", enabled, err)
+	}
+	if v, _, _ := d.GetSetting(flag); v != "done" {
+		t.Errorf("%s = %q, want done", flag, v)
+	}
 }
 
 func checkOperatorChangesSurviveRestart(t *testing.T, d *DB, flag string) {

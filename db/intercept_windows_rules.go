@@ -1,5 +1,10 @@
 package db
 
+import (
+	"fmt"
+	"strings"
+)
+
 // Command rules for a Windows host. The other built-in sets are written for Unix
 // shells; on Windows the agent runs PowerShell, and cmd.exe through it.
 //
@@ -71,6 +76,9 @@ const (
 		winRest + `\s` + encodedFlag + switchEnd
 )
 
+// commandToolsSuffix ends the name of a rule limited to command tools.
+const commandToolsSuffix = " (command tools)"
+
 var windowsInterceptRules = []interceptSeedRule{
 	windowsRule("deny", "Recursive delete", recursiveDeletePattern,
 		"Recursive deletion (-Recurse or /s) is prohibited on the Windows host."),
@@ -93,18 +101,16 @@ var windowsInterceptRules = []interceptSeedRule{
 }
 
 // windowsRule builds a tool_input regex rule. A denial outranks an approval
-// request, as in the other built-in sets, and applies to command tools only, so
-// that writing or searching for a command's text is not denied.
+// request, as in the other built-in sets. Both apply to command tools only, so
+// that writing or searching for a command's text is neither denied nor held.
 func windowsRule(action, name, pattern, message string) interceptSeedRule {
 	rule := interceptSeedRule{
-		name: "[Built-in] Windows: " + name, target: "tool_input", typ: "regex",
-		pattern: pattern, action: action, message: message, priority: 100,
+		// The suffix is the only sign of the scope on the rules page.
+		name: "[Built-in] Windows: " + name + commandToolsSuffix, target: "tool_input", typ: "regex",
+		pattern: pattern, action: action, message: message, priority: 100, commandOnly: true,
 	}
 	if action == "ask" {
 		rule.priority = 70
-	} else {
-		rule.name += " (command tools)" // the rules page shows no other sign of the scope
-		rule.commandOnly = true
 	}
 	return rule
 }
@@ -113,5 +119,33 @@ func windowsRule(action, name, pattern, message string) interceptSeedRule {
 // so existing installs get them and a rule the operator edited or deleted is not
 // overwritten or brought back.
 func (d *DB) seedWindowsInterceptRules() error {
+	// First, so that a partly seeded database is renamed and not given a second copy.
+	if err := d.limitWindowsAskRules(); err != nil {
+		return err
+	}
 	return d.seedToolRules("intercept_default_rules_windows_v1", windowsInterceptRules)
+}
+
+// limitWindowsAskRules limits the approval rules of an earlier seed to command
+// tools, once. Only a row whose name, pattern and action are still as shipped is
+// changed.
+func (d *DB) limitWindowsAskRules() error {
+	const flag = "intercept_windows_ask_command_only_v1"
+	v, _, err := d.GetSetting(flag)
+	if err != nil || v == "done" {
+		return err
+	}
+	for _, r := range windowsInterceptRules {
+		if r.action != "ask" {
+			continue
+		}
+		if _, err := d.Exec(`
+UPDATE intercept_rules SET name = $1, command_only = true
+WHERE name = $2 AND pattern = $3 AND action = 'ask'
+  AND NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+			r.name, strings.TrimSuffix(r.name, commandToolsSuffix), r.pattern); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting(flag, "done")
 }

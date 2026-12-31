@@ -441,8 +441,8 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	if res.OutputTruncated {
 		body += "\n\n[output truncated at capture limit]"
 	}
-	if res.MemoryKilled {
-		return body, errors.New(toolguard.FormatMemoryKilled(res.PeakMemoryBytes, res.MemoryLimitBytes, res.KilledByCgroup))
+	if failure := res.MemoryFailure(); failure != "" {
+		return body, errors.New(failure)
 	}
 	if res.TimedOut {
 		return body, fmt.Errorf("[command timed out (configured limit %s)]", timeout)

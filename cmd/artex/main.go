@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -54,15 +55,50 @@ func main() {
 	os.Exit(run())
 }
 
+const instanceAlreadyRunning = 76
+
+var errDataInUse = errors.New("another ARTEX instance owns this data directory")
+
 func run() int {
 	var (
 		// Loopback by default so a bare-host binary is not exposed on all interfaces;
 		// the Docker image passes -addr :8787 explicitly for container networking.
-		addr    = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
-		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		addr         = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
+		dataDir      = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
+		proxy        = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		stopInstance = flag.Bool("stop", false, "request a graceful Windows shutdown for the selected data directory")
+		relaunch     = flag.Bool("supervised-relaunch", false, "respect a Windows launcher stop request during a relaunch")
 	)
 	flag.Parse()
+
+	if *stopInstance {
+		if err := requestDataShutdown(*dataDir, 20*time.Second); err != nil {
+			log.Printf("[launcher] could not stop ARTEX: %v", err)
+			return 1
+		}
+		log.Printf("[launcher] ARTEX has released %s", *dataDir)
+		return 0
+	}
+
+	lease, err := acquireDataLease(*dataDir)
+	if errors.Is(err, errDataInUse) {
+		log.Printf("[launcher] %v: %s", err, *dataDir)
+		return instanceAlreadyRunning
+	}
+	if err != nil {
+		log.Printf("[launcher] acquire data directory lease: %v", err)
+		return 1
+	}
+	defer lease.close()
+	stopped, err := launcherStopped(*dataDir, *relaunch)
+	if err != nil {
+		log.Printf("[launcher] inspect stop request: %v", err)
+		return 1
+	}
+	if stopped {
+		log.Print("[launcher] relaunch cancelled by a stop request")
+		return 0
+	}
 
 	// hand the build version to the server package so GET /api/health can report it
 	// to the frontend top bar.
@@ -152,6 +188,8 @@ func run() int {
 	code := 0
 	select {
 	case <-ctx.Done():
+	case <-lease.stopRequests(ctx):
+		shutdown(agent.AbortShutdown)
 	case <-server.RestartRequested():
 		code = selfupdate.ExitRestart
 		shutdown(agent.AbortShutdown)

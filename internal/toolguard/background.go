@@ -19,6 +19,7 @@ const (
 	backgroundCommand = "_ARTEX_BG_COMMAND"
 	backgroundTimeout = "_ARTEX_BG_TIMEOUT"
 	backgroundCgroup  = "_ARTEX_BG_CGROUP"
+	backgroundParent  = "_ARTEX_BG_PARENT"
 	outputLimitNote   = "\n\n[output truncated at capture limit]"
 )
 
@@ -30,6 +31,10 @@ func runGuardedBashBackground(tc *actool.ToolContext, cfg Config, command string
 	if err != nil {
 		return actool.Errorf("Error: failed to locate background helper: " + err.Error()), nil
 	}
+	owner, err := backgroundOwner()
+	if err != nil {
+		return actool.Errorf("Error: failed to identify the background tool owner: " + err.Error()), nil
+	}
 	var dir string
 	scope := newCgroupScope(cfg.MemoryLimitBytes(), cfg.PidsLimit)
 	if scope != nil {
@@ -39,7 +44,7 @@ func runGuardedBashBackground(tc *actool.ToolContext, cfg Config, command string
 	env := append([]string{}, EnsureTempEnv(tc.WorkingDir, tc.Env)...)
 	// Pass the command as data, not shell syntax in the trampoline.
 	env = append(env, backgroundExe+"="+exe, backgroundCommand+"="+command,
-		backgroundTimeout+"="+timeout.String(), backgroundCgroup+"="+dir,
+		backgroundTimeout+"="+timeout.String(), backgroundCgroup+"="+dir, backgroundParent+"="+owner,
 		EnvToolMemoryLimitMB+"="+strconv.Itoa(cfg.MemoryLimitMB),
 		EnvToolPidsLimit+"="+strconv.Itoa(cfg.PidsLimit))
 	trampoline := `exec "$` + backgroundExe + `" ` + backgroundArg
@@ -88,8 +93,9 @@ func BackgroundHelper(args []string) (exitCode int, handled bool) {
 		return 0, false
 	}
 	command, dir := os.Getenv(backgroundCommand), os.Getenv(backgroundCgroup)
+	owner := os.Getenv(backgroundParent)
 	timeout, err := time.ParseDuration(os.Getenv(backgroundTimeout))
-	for _, name := range []string{backgroundExe, backgroundCommand, backgroundTimeout, backgroundCgroup} {
+	for _, name := range []string{backgroundExe, backgroundCommand, backgroundTimeout, backgroundCgroup, backgroundParent} {
 		_ = os.Unsetenv(name)
 	}
 	if command == "" || err != nil || timeout <= 0 {
@@ -100,19 +106,24 @@ func BackgroundHelper(args []string) (exitCode int, handled bool) {
 	cfg.MaxOutputBytes -= 4096 // leave room for the error note below norma's task-file cap
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if err := watchBackgroundOwner(ctx, cancel, owner); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1, true
+	}
 	shell, flags := platformShellCmd()
 	cmd := exec.Command(shell, append(flags, command)...)
 	group := os.Getpid()
 	if runtime.GOOS == "windows" {
-		group = 0 // Windows terminates the process tree by PID, without a Unix group.
+		group = 0 // The Windows Job Object contains the command and its descendants.
 	}
 	res := run(ctx, cfg, cmd, openCgroupScope(dir), group, os.Stdout)
 	if res.OutputTruncated {
 		fmt.Fprintln(os.Stderr, outputLimitNote)
 	}
+	failure := res.MemoryFailure()
 	switch {
-	case res.MemoryKilled:
-		fmt.Fprintln(os.Stderr, FormatMemoryKilled(res.PeakMemoryBytes, res.MemoryLimitBytes, res.KilledByCgroup))
+	case failure != "":
+		fmt.Fprintln(os.Stderr, failure)
 		return 1, true
 	case res.TimedOut:
 		fmt.Fprintln(os.Stderr, timeoutNote(timeout))

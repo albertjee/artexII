@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -123,8 +124,8 @@ func (c Config) Summary() string {
 	if c.PidsLimit > 0 {
 		pids = strconv.Itoa(c.PidsLimit)
 	}
-	return fmt.Sprintf("memory=%s timeout=%ds pids=%s (cgroup_v2=%t, rss_watchdog=%t)",
-		mem, int(c.Timeout/time.Second), pids, CgroupV2Available(), c.RSSWatchdogAvailable())
+	return fmt.Sprintf("memory=%s timeout=%ds pids=%s (cgroup_v2=%t, rss_watchdog=%t, windows_job=%t)",
+		mem, int(c.Timeout/time.Second), pids, CgroupV2Available(), c.RSSWatchdogAvailable(), runtime.GOOS == "windows")
 }
 
 func parseNonNegLimit(raw string, def int) int {

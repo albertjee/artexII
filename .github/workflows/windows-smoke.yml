@@ -1,0 +1,67 @@
+name: Native Windows smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-smoke.yml'
+      - 'artexII.bat'
+      - 'reset-password.ps1'
+      - 'windows-postgres.ps1'
+      - 'cmd/artex/**'
+      - 'internal/toolguard/**'
+      - 'ci/windows-smoke.ps1'
+      - 'ci/e2e_binary.py'
+      - 'ci/go-tests-isolated.py'
+      - 'db/admin_sessions.go'
+      - 'db/local_operation_commits.go'
+      - 'db/backup.go'
+      - 'db/schema.sql'
+      - 'evidence/**'
+      - 'server/auth.go'
+      - 'server/basic_auth.go'
+      - 'server/customtool.go'
+      - 'server/manager.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'server/*backup*.go'
+      - 'server/*rerun*.go'
+      - 'server/stream_auth.go'
+      - 'server/webui*.go'
+      - 'web/package*.json'
+      - 'web/scripts/build-static.mjs'
+      - 'web/src/lib/api.ts'
+      - 'web/src/lib/auth.ts'
+      - 'web/src/app/(auth)/**'
+      - 'web/src/app/(main)/system/settings/_components/backup-card.tsx'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-smoke:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run native Windows smoke checks
+        shell: pwsh
+        run: ./ci/windows-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-smoke-logs
+          path: artifacts/windows-go-tests
+          if-no-files-found: ignore

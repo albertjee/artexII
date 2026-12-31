@@ -10,12 +10,14 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"regexp"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
+	"github.com/Autumn-27/norma/tool"
 )
 
 // AuditEntry records one gated tool call.
@@ -59,23 +61,56 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// tools (shell_open's command, shell_send's text). Destructive/exfil gating is no
 	// longer hard-coded here — it now lives in the DB intercept rules, evaluated by
 	// applyIntercept below. Other tools record an empty command.
+	call := unwrapDeferred(ev)
 	var cmd string
-	switch ev.ToolName {
-	case "Bash", "shell_open":
+	switch call.ToolName {
+	case "Bash", "shell_open", "Monitor":
 		var in struct {
 			Command string `json:"command"`
 		}
-		_ = json.Unmarshal(ev.Input, &in)
+		_ = json.Unmarshal(call.Input, &in)
 		cmd = in.Command
 	case "shell_send":
 		var in struct {
 			Text string `json:"text"`
 		}
-		_ = json.Unmarshal(ev.Input, &in)
+		_ = json.Unmarshal(call.Input, &in)
 		cmd = in.Text
 	}
-	g.record(ev.ToolName, "allow", "", cmd)
+	g.record(call.ToolName, "allow", "", cmd)
 	return g.applyIntercept(ctx, ev)
+}
+
+// unwrapDeferred returns the call that ExecuteExtraTool will actually run. The
+// SDK invokes a deferred tool directly, without a second PreToolUse, so the gate
+// has to evaluate the inner name and parameters.
+func unwrapDeferred(ev hook.Event) hook.Event {
+	for ev.ToolName == tool.ExecuteExtraToolName {
+		var in struct {
+			ToolName string          `json:"tool_name"`
+			Params   json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(ev.Input, &in) != nil || in.ToolName == "" {
+			break // the SDK rejects the same input before running anything
+		}
+		ev.ToolName, ev.Input = in.ToolName, in.Params
+		if len(ev.Input) == 0 {
+			ev.Input = json.RawMessage("{}")
+		}
+	}
+	return ev
+}
+
+// decide evaluates the rules, then the model judge, then the human-approval
+// fallback for command tools. false means the call may run unreviewed.
+func (g *Guard) decide(ctx context.Context, name string, input []byte) (intercept.Decision, bool) {
+	if dec, ok := g.interceptor.Match(name, input); ok {
+		return dec, true
+	}
+	if dec, ok := g.interceptor.Judge(ctx, name, input); ok {
+		return dec, true
+	}
+	return g.interceptor.HoldUnjudged(name)
 }
 
 // applyIntercept evaluates user-configured intercept rules against the tool call.
@@ -84,19 +119,22 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	if g.interceptor == nil {
 		return hook.Result{}
 	}
-	if !g.interceptor.IsToolEnabled(ev.ToolName) {
+	call := unwrapDeferred(ev)
+	if !g.interceptor.IsToolEnabled(call.ToolName) {
 		return hook.Result{}
 	}
+	// Correlate on the event as the SDK traced it; review the call that will run.
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
-	dec, matched := g.interceptor.Match(ev.ToolName, ev.Input)
+	input, err := g.interceptor.ReviewArguments(call.ToolName, call.Input)
+	if err != nil {
+		log.Printf("[guard] cannot review %s: %v", call.ToolName, err)
+		return g.block(call.ToolName, systemBlockMessage("the tool definition could not be loaded for review"), "")
+	}
+	ev = call
+	ev.Input = input
+	dec, matched := g.decide(ctx, ev.ToolName, ev.Input)
 	if !matched {
-		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
-		// or unwired, keep current behavior and allow.
-		d, judged := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
-		if !judged {
-			return hook.Result{}
-		}
-		dec = d
+		return hook.Result{}
 	}
 	switch dec.Action {
 	case "deny":

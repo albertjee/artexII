@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/agentcore"
@@ -41,6 +43,7 @@ type Planner struct {
 	noaEnabledFn      func() bool   // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int    // resolver: per-reply output cap (nil/0 = send no cap)
 	compactor         *Compactor    // cold-node compaction (§7); nil = disabled
+	guard             *guard.Guard  // approval gate for tool calls; nil = no hooks
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -55,6 +58,25 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
+
+// SetGuard attaches the approval gate that every tool call of a round passes.
+func (p *Planner) SetGuard(g *guard.Guard) { p.guard = g }
+
+// Guard returns the attached approval gate (nil when none).
+func (p *Planner) Guard() *guard.Guard { return p.guard }
+
+// gateContext tags the approvals a task-level agent raises with its task and
+// name, and puts their inline cards in its activity lane, as for a worker.
+func gateContext(ctx context.Context, taskID int64, agentName string, emit func(db.Activity)) context.Context {
+	var card func(db.Activity)
+	if emit != nil {
+		card = func(a db.Activity) {
+			a.Worker = agentName
+			emit(a)
+		}
+	}
+	return intercept.WithTaskContext(ctx, strconv.FormatInt(taskID, 10), agentName, card)
+}
 
 // SetCompactor wires the cold-node compactor (cold-digest §7). Called each
 // planner wake-up to advance the round counter, maintain cold stamps, and
@@ -468,6 +490,10 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		renderPlannerTodos(opts.Todos.List())
 	// MaxDuration now interrupts the running tool at the wall-clock deadline and enters wrap-up in place (on the live ctx), so a round that
 	// hangs no longer bypasses wrap-up and no external hard ctx backstop is needed. ctx only carries pause / kill / shutdown.
+	if p.guard != nil {
+		opts.Hooks = p.guard.Hooks()
+	}
+	ctx = gateContext(ctx, taskID, "planner", emit)
 	_, _, err = captureRun(ctx, opts, input,
 		func(r db.Activity) {
 			if emit != nil {

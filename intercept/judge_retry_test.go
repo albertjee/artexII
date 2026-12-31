@@ -242,7 +242,7 @@ func TestJudgeRetryDoesNotCallCanceledOrDisabledReviewer(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	i := retryTestInterceptor(t, nil)
+	i := retryTestInterceptor(t, map[string]string{settingJudgeEnabled: "false"})
 	i.SetReviewer(func(context.Context, int64, string, ReviewInput) (Decision, error) {
 		t.Fatal("called disabled reviewer")
 		return Decision{}, nil

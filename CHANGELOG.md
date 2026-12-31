@@ -1,8 +1,24 @@
+Rev 1.0 | 2026-12-31
+
 # Changelog
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/).
 
 ## [Unreleased]
+
+### Security
+
+- **Commands no longer run without a decision.** A shell, `Monitor` or custom command/script call that no rule or model verdict covers now waits for human approval and is denied after the judge ask timeout (300 s by default). Before, it ran whenever the model judge was off.
+- **Model judge on by default for commands, custom tools and MCP tools.** This adds a model call for each such call that no rule covers. Turning the judge off explicitly keeps it off; commands then go straight to approval.
+- **The planner and main agent now pass the approval gate.** Their tool calls ran with no hooks, so no rule applied to them.
+- **The gate fails closed** when rules cannot be loaded, reviews the real call behind a deferred tool, and shows rules, judge and approver the command of a custom tool.
+- **Built-in Windows rules** deny recursive deletion, disk formatting, registry and shadow-copy deletion and shutdown, and ask for account, service, firewall and encoded-command calls. Added once; edited or deleted rules are not restored. They apply on every platform.
+- **Custom command tool parameters could inject commands on Windows.** Values were quoted for a Unix shell but run in PowerShell, and a value containing `{name}` could be substituted again.
+
+### Fixed
+
+- Two task-file tests that used file names Windows cannot create, and `ci/go-tests-isolated.py` failing to drop databases as a non-superuser and printing the database password.
+
 
 ### Added
 

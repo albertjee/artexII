@@ -34,6 +34,10 @@ func scriptForms(cmd string) []string {
 
 var windowsMustMatch = map[string][]string{
 	"deny": {
+		`Shutdown /s /t 0`,
+		`shutdown.exe -r`,
+		`Remove-Partition -DiskNumber 0 -PartitionNumber 1`,
+		`Get-CimInstance Win32_ShadowCopy | Remove-CimInstance`,
 		// PowerShell continues a line with a backtick.
 		"Remove-Item C:\\Dev `\n  -Recurse -Force",
 		"Remove-Item C:\\Dev `\r\n  -Recurse -Force",
@@ -65,6 +69,10 @@ var windowsMustMatch = map[string][]string{
 		`Restart-Computer`,
 	},
 	"ask": {
+		`sc stop WinDefend`,
+		`net stop WinDefend`,
+		`Restart-Service Spooler`,
+		`Enable-NetFirewallRule -Name x`,
 		"powershell -NoP `\n  -enc SQBFAFgA",
 		`net user backdoor P4ss /add`,
 		`net.exe localgroup Administrators backdoor /add`,

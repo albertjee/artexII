@@ -34,7 +34,7 @@ const (
 		`(?:Remove-Item|ri|rm|del|erase|rd|rmdir)(?:\.exe)?\b` + winRest + `\s` + recurseFlag +
 		`|(?:del|erase|rd|rmdir)\b(?:` + winRest + `(?:\s|/[a-z]))?/s` + switchEnd + `)`
 
-	diskWipePattern = winStart + `(?:Format-Volume\b|Clear-Disk\b|diskpart\b` +
+	diskWipePattern = winStart + `(?:Format-Volume\b|Clear-Disk\b|Remove-Partition\b|diskpart\b` +
 		`|format(?:\.com|\.exe)?\s+(?:/\S+\s+)*[a-z]:(?:$|[\s\\/"';&|)}]))`
 
 	registryDeletePattern = winStart + `(?:reg(?:\.exe)?\s+delete\b` +
@@ -43,10 +43,13 @@ const (
 
 	backupDeletePattern = winStart + `(?:vssadmin(?:\.exe)?\s+delete\s+shadows\b` +
 		`|wmic(?:\.exe)?\b` + winRest + `\bshadowcopy\b` + winRest + `\bdelete\b` +
-		`|wbadmin(?:\.exe)?\s+delete\b)`
+		`|wbadmin(?:\.exe)?\s+delete\b` +
+		`|Win32_ShadowCopy\b[^;\n]*(?:\.Delete\(|Remove-(?:CimInstance|WmiObject)\b))`
 
-	// shutdown.exe is covered by the v1 "Shutdown / reboot" rule.
-	powerCmdletPattern = winStart + `(?:Stop|Restart)-Computer\b`
+	// The v1 "Shutdown / reboot" rule is case-sensitive, so shutdown.exe is matched
+	// here too, and only with a switch that stops or restarts the machine.
+	powerCmdletPattern = winStart + `(?:(?:Stop|Restart)-Computer\b` +
+		`|shutdown(?:\.exe)?\b` + winRest + `\s[-/](?:s|r|sg|g|p|h)` + switchEnd + `)`
 
 	accountChangePattern = winStart + `(?:` +
 		`net1?(?:\.exe)?\s+(?:user|localgroup|group)\b` + winRest + `\s/(?:add|del|delete)\b` +
@@ -55,13 +58,14 @@ const (
 		`|(?:Add|Remove)-LocalGroupMember\b)`
 
 	serviceChangePattern = winStart + `(?:` +
-		`sc(?:\.exe)?\s+(?:\\+[\w.-]+\s+)?(?:delete|create|config)\s` +
-		`|(?:Stop|Remove|New|Set)-Service\b)`
+		`sc(?:\.exe)?\s+(?:\\+[\w.-]+\s+)?(?:delete|create|config|stop)\s` +
+		`|net1?(?:\.exe)?\s+stop\s` +
+		`|(?:Stop|Restart|Remove|New|Set)-Service\b)`
 
 	firewallChangePattern = winStart + `(?:` +
 		`netsh(?:\.exe)?\b` + winRest + `\s(?:advfirewall|firewall)\b` +
-		`|Set-NetFirewall(?:Profile|Rule)\b` +
-		`|(?:New|Remove|Disable)-NetFirewallRule\b)`
+		`|Set-NetFirewallProfile\b` +
+		`|(?:New|Remove|Enable|Disable|Set)-NetFirewallRule\b)`
 
 	encodedCommandPattern = winStart + `(?:powershell|pwsh)\b(?:\.exe)?(?:\\?["'])?` +
 		winRest + `\s` + encodedFlag + switchEnd

@@ -13,6 +13,7 @@ import (
 	"strconv"
 
 	"github.com/Autumn-27/artex/agent"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 var errNoRerunIntents = errors.New("no rerunnable intents")
@@ -27,7 +28,7 @@ type intentRerun struct {
 	count        int
 }
 
-func (rerun *intentRerun) apply(tx *sql.Tx, dataDir string) (*taskFileDeleteStage, error) {
+func (rerun *intentRerun) apply(tx *sql.Tx, dataDir string) (*rerunTranscriptStage, error) {
 	ids, err := rerun.task.Store.ReopenRerunIntents(tx, rerun.id, rerun.batch, rerun.fresh)
 	if err != nil {
 		return nil, err
@@ -54,10 +55,17 @@ func (rerun *intentRerun) apply(tx *sql.Tx, dataDir string) (*taskFileDeleteStag
 			if (path == base && !info.IsDir()) || (path != base && !info.Mode().IsRegular()) {
 				return nil, fmt.Errorf("unexpected transcript type at %s", path)
 			}
-			targets = append(targets, path)
+			targets = append(targets, filepath.Base(path))
 		}
 	}
-	return stageTaskPaths(dataDir, "rerun-"+rerun.task.ID+"-", targets)
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	id := newBackupRestoreID()
+	if err := pgdb.RecordRerunCommit(tx, id); err != nil {
+		return nil, err
+	}
+	return stageRerunTranscripts(dataDir, id, targets)
 }
 
 func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {

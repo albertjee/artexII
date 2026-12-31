@@ -635,6 +635,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := recoverRerunTranscripts(dir, pg); err != nil {
+		_ = pg.Close()
+		return nil, fmt.Errorf("recover rerun transcripts: %w", err)
+	}
 	// A live segment cannot be trusted across a process restart: its end time
 	// could be deployment/crash downtime. Clear it before tasks are restored so
 	// the next engine admission starts a fresh segment at actual execution time.
@@ -1656,10 +1660,23 @@ func (m *Manager) commitTaskAdmission(id, expectedStatus, status string, queued 
 			rerun.beforeCommit()
 		}
 		if err := tx.Commit(); err != nil {
-			return errors.Join(err, stage.rollback())
+			if stage == nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			committed, checkErr := m.pg.LocalOperationCommitted(ctx, "rerun", stage.id)
+			cancel()
+			if checkErr != nil {
+				return errors.Join(err, fmt.Errorf("preserved rerun stage %s: %w", stage.id, checkErr))
+			}
+			if !committed {
+				return errors.Join(err, stage.finish(m.dir, false))
+			}
 		}
-		if err := stage.commit(); err != nil {
+		if err := stage.finish(m.dir, true); err != nil {
 			log.Printf("[task] #%s remove staged rerun transcripts: %v", id, err)
+		} else if stage != nil {
+			_ = m.pg.ForgetLocalOperation(context.Background(), "rerun", stage.id)
 		}
 	}
 

@@ -6,6 +6,8 @@ import * as React from "react";
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { auth } from "@/lib/auth";
+import { api } from "@/lib/api";
+import { MOCK } from "@/lib/mock/enabled";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
@@ -29,21 +31,22 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  // Client-side auth gate — replaces the Next proxy/middleware that static export
-  // disables. No token → bounce to /login; render nothing until confirmed so no
-  // protected UI (or its API calls) flashes for a logged-out visitor.
   const [authed, setAuthed] = React.useState(false);
   React.useEffect(() => {
-    if (auth.getToken()) {
+    auth.clearLegacyStorage();
+    if (MOCK) {
       setAuthed(true);
-    } else {
-      // When the client-side guard considers the user logged out, the cookie must be
-      // cleared as well: otherwise proxy.ts sees "cookie exists" and redirects us from
-      // /login back to the main UI, bouncing against this guard in an infinite redirect
-      // loop → white screen (triggered when the cookie and localStorage disagree).
-      auth.clearToken();
-      window.location.href = "/login";
+      return;
     }
+    let cancelled = false;
+    api.authStatus().then(({ authenticated }) => {
+      if (cancelled) return;
+      if (authenticated) setAuthed(true);
+      else window.location.replace("/login");
+    }).catch(() => {
+      if (!cancelled) window.location.replace("/login");
+    });
+    return () => { cancelled = true; };
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";

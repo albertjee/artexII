@@ -52,8 +52,8 @@ export default function SetupPage() {
     setLoading(true);
     setError("");
     try {
-      const { token } = await api.initPassword(password);
-      auth.setToken(token);
+      await api.initPassword(password);
+      auth.clearLegacyStorage();
       router.replace("/function/tasks");
     } catch (err) {
       setError(err);

@@ -69,11 +69,6 @@ export async function proxy(request: NextRequest) {
     return finish(NextResponse.redirect(new URL("/login", request.url)));
   }
 
-  // Visiting the login/setup pages while logged in -> redirect to the main UI
-  if (token && isAuthPage) {
-    return finish(NextResponse.redirect(new URL("/function/tasks", request.url)));
-  }
-
   return finish(NextResponse.next());
 }
 

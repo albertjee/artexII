@@ -44,6 +44,27 @@ func basicAuthTestServer(t *testing.T) (*Server, *basicAuthMemoryStore) {
 	return s, store
 }
 
+// adminTestSession gives s the database that requireAuth reads the session version
+// from, and returns an admin token for the current version.
+func adminTestSession(t *testing.T, s *Server) string {
+	t.Helper()
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	s.m = m
+	version, err := m.pg.AdminSessionVersion(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := signJWT(s.jwtKey, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
 func saveBasicAuthForTest(s *Server, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	s.saveBasicAuthSettings(w, httptest.NewRequest("PUT", "/api/settings/basic-auth", strings.NewReader(body)))
@@ -298,7 +319,7 @@ func TestBasicAuthGate(t *testing.T) {
 	if w.Code != 401 {
 		t.Fatal("gate cookie bypassed admin authentication")
 	}
-	r.Header.Set("Authorization", "Bearer "+adminJWT)
+	r.Header.Set("Authorization", "Bearer "+adminTestSession(t, s))
 	w = httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 200 {
@@ -533,10 +554,7 @@ func TestBasicAuthExpiredSessionRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminJWT, err := signJWT(s.jwtKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	adminJWT := adminTestSession(t, s)
 	h := s.Handler()
 	for _, path := range []string{"/api/version", "/api/auth/status", "/api/logs/stream", "/api/workspace/upload", "/api/workspace/download"} {
 		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {

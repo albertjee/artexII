@@ -82,6 +82,11 @@ func TestHealthGateAndResponse(t *testing.T) {
 }
 
 func TestVersionRequiresAuthentication(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	defer m.Close()
 	for _, tc := range []struct {
 		name   string
 		gate   bool
@@ -102,6 +107,7 @@ func TestVersionRequiresAuthentication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := basicAuthTestServer(t)
+			s.m = m
 			if tc.gate {
 				w := saveBasicAuthForTest(s, `{"enabled":true,"username":"entry","password":"test-pass"}`)
 				if w.Code != http.StatusOK {

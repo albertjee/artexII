@@ -8,6 +8,7 @@ import (
 	"fmt"
 	pgdb "github.com/Autumn-27/artex/db"
 	"io"
+	"mime/multipart"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -167,6 +168,24 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 		}
 	}
 
+	// A previous boot committed the database and then stopped before file installation.
+	pendingDir := filepath.Join(targetDir, backupPendingDir)
+	pendingManifest, err := readBackupManifest(pendingDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreBackupDatabase(pendingDir, targetDir, uploadResp2.RestoreID, pendingManifest); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := pgdb.Open(targetDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := probe.SetSetting("backup.resume_probe", "survives"); err != nil {
+		probe.Close()
+		t.Fatal(err)
+	}
+	probe.Close()
 	result, err := ApplyPendingRestore(targetDir, targetSkills)
 	if err != nil || result == nil || !result.Applied || result.ID != uploadResp2.RestoreID {
 		t.Fatalf("restore not applied: result=%+v err=%v wantID=%q", result, err, uploadResp2.RestoreID)
@@ -238,6 +257,10 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	if got, err := restored.GetTask(task.ID); err != nil || got == nil {
 		t.Fatalf("failed restore lost data: task=%+v err=%v", got, err)
 	}
+	if value, ok, err := restored.GetSetting("backup.resume_probe"); err != nil || !ok || value != "survives" {
+		t.Fatalf("restore retried a committed database phase: %q (%v)", value, err)
+	}
+
 }
 
 func TestBackupRestoreRejectsForeignPackage(t *testing.T) {
@@ -425,5 +448,157 @@ func TestApplyPendingRestoreFailsFastOnFileInstallError(t *testing.T) {
 	}
 	if _, statErr := os.Stat(pending); !os.IsNotExist(statErr) {
 		t.Fatalf("pending dir should be removed after completion: %v", statErr)
+	}
+}
+
+func TestPortableAndEncryptedBackupCredentials(t *testing.T) {
+	base, _, err := pgdb.DSN()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTEX_PG_DSN", scratchDSN(t, base, fmt.Sprintf("artex_backup_secret_%d", time.Now().UnixNano())))
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	const secret = "synthetic-provider-key-for-backup-test"
+	const passphrase = "automatic-test-backup-passphrase"
+	if _, err := m.pg.SaveProfile(&pgdb.LLMProfile{Name: "fixture", Format: "openai", Model: "fixture", APIKey: secret}); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(m.dir, "TrAfFiC", "_CA", "test-key.pem"), secret)
+	writeTestFile(t, filepath.Join(m.dir, "tasks", "fixture.txt"), "portable task data")
+	s := &Server{m: m}
+
+	portable := httptest.NewRecorder()
+	s.backupExport(portable, httptest.NewRequest("GET", "/api/system/backup/export", nil))
+	if portable.Code != 200 {
+		t.Fatalf("portable export: %d %s", portable.Code, portable.Body)
+	}
+	dir := t.TempDir()
+	if err := extractTarZst(portable.Body, dir, 1000); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := readBackupManifest(dir)
+	if err != nil || !manifest.Portable {
+		t.Fatalf("portable manifest: %+v (%v)", manifest, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "db", "llm_profiles.copy"))
+	if err != nil || bytes.Contains(raw, []byte(secret)) {
+		t.Fatalf("portable profile export failed or included credentials: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "files", "TrAfFiC", "_CA")); !os.IsNotExist(err) {
+		t.Fatalf("portable export included proxy CA material: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "files", "tasks", "fixture.txt")); err != nil || string(raw) != "portable task data" {
+		t.Fatalf("portable export dropped task data: %v", err)
+	}
+
+	full := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/system/backup/export/full", strings.NewReader("passphrase="+passphrase))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	s.backupFullExport(full, req)
+	if full.Code != 200 || bytes.Contains(full.Body.Bytes(), []byte(secret)) {
+		t.Fatalf("encrypted export: status=%d", full.Code)
+	}
+	upload := func(password string) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		if err := form.WriteField("passphrase", password); err != nil {
+			t.Fatal(err)
+		}
+		part, err := form.CreateFormFile("backup", "fixture.age")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(full.Body.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/api/system/backup/restore", &body)
+		r.Header.Set("Content-Type", form.FormDataContentType())
+		reply := httptest.NewRecorder()
+		s.backupRestore(reply, r)
+		return reply
+	}
+	if bad := upload("invalid-passphrase"); bad.Code != 400 {
+		t.Fatalf("incorrect passphrase accepted: %d", bad.Code)
+	}
+	if _, err := os.Stat(filepath.Join(m.dir, backupPendingDir)); !os.IsNotExist(err) {
+		t.Fatalf("incorrect passphrase staged a restore: %v", err)
+	}
+	if good := upload(passphrase); good.Code != 202 {
+		t.Fatalf("encrypted restore: %d %s", good.Code, good.Body)
+	}
+	loaded, err := os.ReadFile(filepath.Join(m.dir, backupPendingDir, "db", "llm_profiles.copy"))
+	if err != nil || !bytes.Contains(loaded, []byte(secret)) {
+		t.Fatalf("encrypted backup failed to preserve credentials: %v", err)
+	}
+}
+
+func TestRestoreRejectsMissingEntriesAndRequiresCompletionReceipt(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, backupPendingDir)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, "tasks", "old"), "pre-restore file")
+	manifest := &backupManifest{Entries: []string{"tasks"}}
+	if err := validateUploadedFiles(root, manifest); err == nil {
+		t.Fatal("incomplete archive passed staging validation")
+	}
+	if err := installBackupFiles(root, dir, "", "fixture", manifest); err == nil {
+		t.Fatal("pre-restore destination was mistaken for an installed entry")
+	}
+	writeTestFile(t, filepath.Join(root, "files", "tasks", "new"), "restored file")
+	if err := installBackupFiles(root, dir, "", "fixture", manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := installBackupFiles(root, dir, "", "fixture", manifest); err != nil {
+		t.Fatalf("finished move could not be resumed: %v", err)
+	}
+}
+
+func TestRestoreParksDefiniteDatabaseRollback(t *testing.T) {
+	base, _, err := pgdb.DSN()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTEX_PG_DSN", scratchDSN(t, base, fmt.Sprintf("artex_restore_rollback_%d", time.Now().UnixNano())))
+	dir := t.TempDir()
+	m, err := NewManager(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pg.SetSetting("restore.fixture", "original"); err != nil {
+		m.Close()
+		t.Fatal(err)
+	}
+	m.Close()
+	const id = "definite-rollback"
+	pending := filepath.Join(dir, backupPendingDir)
+	writeTestFile(t, filepath.Join(pending, backupRestoreIDFile), id)
+	writeTestFile(t, filepath.Join(pending, "db", "settings.copy"), "one-column-instead-of-two\n")
+	manifest := backupManifest{Format: 1, Tables: []backupTableEntry{{BackupTable: pgdb.BackupTable{Name: "settings", Columns: []string{"key", "value"}}}}}
+	if err := writeArchiveJournal(filepath.Join(pending, backupManifestName), manifest); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ApplyPendingRestore(dir, "")
+	if err != nil || result == nil || result.Applied || !strings.Contains(result.Error, "rolled back") {
+		t.Fatalf("failed restore did not park safely: %+v (%v)", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".restore-failed-"+id)); err != nil {
+		t.Fatalf("failed restore package missing: %v", err)
+	}
+	reopened, err := NewManager(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if got, _, err := reopened.pg.GetSetting("restore.fixture"); err != nil || got != "original" {
+		t.Fatalf("original data changed: %q (%v)", got, err)
 	}
 }

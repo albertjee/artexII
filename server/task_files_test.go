@@ -295,10 +295,10 @@ func TestTaskFilesAuthAndHead(t *testing.T) {
 			t.Fatalf("unauthenticated %s: %d", action, rec.Code)
 		}
 	}
-	token, err := signJWT(s.jwtKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// requireAuth reads the session version; keep the fixture's tasks and lend it a database.
+	auth := &Server{jwtKey: s.jwtKey}
+	token := adminTestSession(t, auth)
+	s.m.pg = auth.m.pg
 	for _, action := range []string{"archive", "download"} {
 		path := "readme.txt"
 		if action == "archive" {

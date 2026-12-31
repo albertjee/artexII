@@ -196,7 +196,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	if w = req("GET", fmt.Sprintf("/api/exploration/findings/%d/traffic/%d", other.FindingID, first), ""); w.Code != 404 {
 		t.Fatal(w.Code, w.Body)
 	}
-	exportURL := fmt.Sprintf("/api/exploration/findings/export?format=md-zip&scope=selected&ids=%d", f.FindingID)
+	exportURL := fmt.Sprintf("/api/exploration/findings/export?format=md-zip&redact=false&scope=selected&ids=%d", f.FindingID)
 	w = req("GET", exportURL, "")
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body)

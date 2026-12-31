@@ -26,16 +26,27 @@ type exportedScreenshot struct {
 
 var screenshotMarkdownLink = regexp.MustCompile(`!\[([^\]]*)\]\(([^)\s]+)\)`)
 
-func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
+// writeFindingsEvidenceZip writes the raw export when red is nil. Otherwise
+// findings must already be redacted by red.
+func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string, red *exportRedactor) error {
 	zw := zip.NewWriter(out)
-	if err := writeFindingsZipEntries(zw, findings, stage, now, workspaceDir); err != nil {
+	if err := writeFindingsZipEntries(zw, findings, stage, now, workspaceDir, red); err != nil {
 		zw.Close()
 		return err
 	}
 	return zw.Close()
 }
 
-func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
+func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string, red *exportRedactor) error {
+	if red != nil {
+		w, err := zw.Create("REDACTION.txt")
+		if err != nil {
+			return err
+		}
+		if _, err = io.WriteString(w, redactionReadme); err != nil {
+			return err
+		}
+	}
 	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
 	used := map[string]int{}
 	evidencePaths := map[string]bool{}
@@ -78,6 +89,12 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 				continue
 			}
 			evidencePaths[prefix] = true
+			if red != nil {
+				if err := writeRedactedBinding(zw, store, prefix, b, red); err != nil {
+					return err
+				}
+				continue
+			}
 			w, err := zw.Create(prefix + "manifest.json")
 			if err != nil {
 				return err
@@ -124,12 +141,46 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 	return nil
 }
 
-func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
+// writeRedactedBinding writes redacted .http files only: a .bin copy is the
+// original bytes and cannot be redacted.
+func writeRedactedBinding(zw *zip.Writer, store *evidence.Store, prefix string, b db.FindingTrafficBinding, red *exportRedactor) error {
+	omitted := map[string]string{}
+	for _, side := range []string{"request", "response"} {
+		// b's heads are already redacted; the encoding header survives that.
+		body, err := red.readBody(store, b.Snapshot, side)
+		if err != nil {
+			return err
+		}
+		text := red.body(body.text)
+		if body.omitted != "" {
+			omitted[side] = body.omitted
+			text = "[body omitted from redacted export: " + body.omitted + "]"
+		}
+		head := b.Snapshot.ReqHead
+		if side == "response" {
+			head = b.Snapshot.RespHead
+		}
+		w, err := zw.Create(prefix + side + ".http")
+		if err != nil {
+			return err
+		}
+		if _, err = io.WriteString(w, strings.TrimRight(head, "\r\n")+"\n\n"+text); err != nil {
+			return err
+		}
+	}
+	w, err := zw.Create(prefix + "manifest.json")
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(red.manifest(b, omitted))
+}
+
+func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string, red *exportRedactor) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	writeErr := writeFindingsEvidenceZip(f, findings, stage, now, workspaceDir)
+	writeErr := writeFindingsEvidenceZip(f, findings, stage, now, workspaceDir, red)
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {

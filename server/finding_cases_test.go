@@ -384,7 +384,7 @@ func TestFindingCaseGroupedTrafficExportAndInheritedAccess(t *testing.T) {
 	if c.Version == c.ReportVersion {
 		t.Fatal("binding evidence did not invalidate unified report")
 	}
-	url := fmt.Sprintf("/api/exploration/findings/export?mode=consolidated&include_originals=true&scope=selected&ids=%d&format=md-zip", f.ID)
+	url := fmt.Sprintf("/api/exploration/findings/export?mode=consolidated&include_originals=true&redact=false&scope=selected&ids=%d&format=md-zip", f.ID)
 	w = req("GET", url, "")
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body)

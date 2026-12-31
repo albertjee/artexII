@@ -57,9 +57,14 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			name = fmt.Sprintf("%s-%d.md", strings.TrimSuffix(base, ".md"), n+1)
 		}
 		used[base]++
-		reportText, screenshots, err := prepareFindingExportReport(report.SingleFindingMarkdown(f, now), f.ID, workspaceDir)
-		if err != nil {
-			return err
+		reportText := report.SingleFindingMarkdown(f, now)
+		// Screenshots cannot be redacted, so only the raw export copies them.
+		var screenshots []exportedScreenshot
+		if red == nil {
+			var err error
+			if reportText, screenshots, err = prepareFindingExportReport(reportText, f.ID, workspaceDir); err != nil {
+				return err
+			}
 		}
 		w, err := zw.Create(name)
 		if err != nil {
@@ -147,14 +152,16 @@ func writeRedactedBinding(zw *zip.Writer, store *evidence.Store, prefix string, 
 	omitted := map[string]string{}
 	for _, side := range []string{"request", "response"} {
 		// b's heads are already redacted; the encoding header survives that.
-		body, err := red.readBody(store, b.Snapshot, side)
+		data, reason, err := readRedactableBody(store, b.Snapshot, side)
 		if err != nil {
 			return err
 		}
-		text := red.body(body.text)
-		if body.omitted != "" {
-			omitted[side] = body.omitted
-			text = "[body omitted from redacted export: " + body.omitted + "]"
+		var text string
+		if reason == "" {
+			text = red.body(string(data))
+		} else {
+			omitted[side] = reason
+			text = "[body omitted from redacted export: " + reason + "]"
 		}
 		head := b.Snapshot.ReqHead
 		if side == "response" {

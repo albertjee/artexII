@@ -43,6 +43,7 @@ const (
 	synBinary      = "binarySecret123"
 	synOversize    = "bigSecret999x"
 	synSessionResp = "respHdrToken8842"
+	synRawForm     = "Adm#in;12\"3<x"
 )
 
 var synBasic = base64.StdEncoding.EncodeToString([]byte("alice:" + synBasicPass))
@@ -96,15 +97,31 @@ func zipEntries(t *testing.T, raw []byte) map[string][]byte {
 
 func TestExportRedactorText(t *testing.T) {
 	for name, c := range map[string]struct{ in, secret, keep string }{
-		"escaped json":    {`{"body":"{\\\"password\\\":\\\"deepSecret1\\\"}"}`, "deepSecret1", "body"},
-		"quoted yaml":     {"password: \"yaml pass 77\" # KEEP", "yaml pass 77", "# KEEP"},
-		"curl user":       {"curl -u admin:curlPass123 http://KEEP/", "curlPass123", "KEEP"},
-		"curl header":     {`curl -H "Cookie: a=cookieInCurl1" http://KEEP/`, "cookieInCurl1", "http://KEEP/"},
-		"html input":      {`<input type="hidden" name="csrf_token" value="csrfValue99"><p>KEEP</p>`, "csrfValue99", "<p>KEEP</p>"},
-		"key field":       {"GET /maps?key=mapsKey1234&q=KEEP", "mapsKey1234", "q=KEEP"},
-		"private key":     {"KEEP\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\n-----END RSA PRIVATE KEY-----\n", "MIIEsecretbody", "KEEP"},
-		"short password":  {"user=KEEP&password=ab1", "ab1", "user=KEEP"},
-		"set-cookie attr": {"Set-Cookie: id=setValue123; Domain=KEEP.local", "setValue123", "Domain=KEEP.local"},
+		"raw curl data":     {"curl -d 'password=Admin#123;x' http://KEEP/", "#123;x", "http://KEEP/"},
+		"cut off json":      {`KEEP {"access_token":"truncatedTok123`, "truncatedTok123", "KEEP"},
+		"cut off field":     {"KEEP token='truncatedTok456", "truncatedTok456", "KEEP"},
+		"bold label":        {"- **Password**: boldPass123\nKEEP", "boldPass123", "KEEP"},
+		"code label":        {"`password`: `codePass123` KEEP", "codePass123", "KEEP"},
+		"spaced assignment": {"password = spacedPass1\nKEEP", "spacedPass1", "KEEP"},
+		"mid-line label":    {"logged in with password: midPass123 KEEP", "midPass123", "KEEP"},
+		"spoken api key":    {"the API key: spokenKey123 KEEP", "spokenKey123", "KEEP"},
+		"php array":         {"['password' => 'phpPass123'] KEEP", "phpPass123", "KEEP"},
+		"cdata":             {"<password><![CDATA[cdataPass1]]></password>KEEP", "cdataPass1", "KEEP"},
+		"scheme in json":    {`{"Authorization":"Bearer jsonTok"} later jsonTok KEEP`, "jsonTok", "KEEP"},
+		"passcode":          {"passcode=code778899&KEEP=1", "code778899", "KEEP=1"},
+		"user_pass":         {"user_pass=wpPass123&KEEP=1", "wpPass123", "KEEP=1"},
+		"session header":    {"X-Session: sessHdr123\nKEEP", "sessHdr123", "KEEP"},
+		"auth header":       {"X-Auth: authHdr1234\nKEEP", "authHdr1234", "KEEP"},
+		"subscription key":  {"Ocp-Apim-Subscription-Key: apimKey12345\nKEEP", "apimKey12345", "KEEP"},
+		"escaped json":      {`{"body":"{\\\"password\\\":\\\"deepSecret1\\\"}"}`, "deepSecret1", "body"},
+		"quoted yaml":       {"password: \"yaml pass 77\" # KEEP", "yaml pass 77", "# KEEP"},
+		"curl user":         {"curl -u admin:curlPass123 http://KEEP/", "curlPass123", "KEEP"},
+		"curl header":       {`curl -H "Cookie: a=cookieInCurl1" http://KEEP/`, "cookieInCurl1", "http://KEEP/"},
+		"html input":        {`<input type="hidden" name="csrf_token" value="csrfValue99"><p>KEEP</p>`, "csrfValue99", "<p>KEEP</p>"},
+		"key field":         {"GET /maps?key=mapsKey1234&q=KEEP", "mapsKey1234", "q=KEEP"},
+		"private key":       {"KEEP\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\n-----END RSA PRIVATE KEY-----\n", "MIIEsecretbody", "KEEP"},
+		"short password":    {"user=KEEP&password=ab1", "ab1", "user=KEEP"},
+		"set-cookie attr":   {"Set-Cookie: id=setValue123; Domain=KEEP.local", "setValue123", "Domain=KEEP.local"},
 	} {
 		got := newExportRedactor().text(c.in)
 		if strings.Contains(got, c.secret) || !strings.Contains(got, c.keep) {
@@ -113,8 +130,10 @@ func TestExportRedactorText(t *testing.T) {
 	}
 	// Ordinary content is not mistaken for a secret or a screenshot.
 	r := newExportRedactor()
-	in := `{"key":"status","status":"ok"} <img src=x onerror=alert(1)> Basic authentication`
-	if got := r.note(in); got != in {
+	in := `{"key":"status","status":"ok"} <img src=x onerror=alert(1)> Basic authentication, token: validation of validation`
+	got := r.note(in)
+	// The word after a mid-line label goes, but is not then removed everywhere.
+	if want := strings.Replace(in, "token: validation", "token: [REDACTED]", 1); got != want {
 		t.Errorf("over-redacted: %q", got)
 	}
 }
@@ -195,6 +214,15 @@ func TestRedactedFindingExportRemovesPlantedSecrets(t *testing.T) {
 			resp:     []byte("\x00\x01 token=" + synBinary + " \xff"),
 		},
 	}
+	// Sent as typed, without percent-encoding.
+	flows = append(flows, wireFlow{
+		id:       "rawform",
+		url:      "http://evidence.local/raw",
+		reqHead:  "POST /raw HTTP/1.1\nContent-Type: application/x-www-form-urlencoded\n",
+		req:      []byte("password=" + synRawForm + "&user=KEEP-RAW-MARKER"),
+		respHead: "HTTP 200\n",
+		resp:     []byte("ok"),
+	})
 	var refs []db.TrafficRef
 	for _, flow := range flows {
 		seedWireFlow(t, s, flow)
@@ -230,11 +258,11 @@ func TestRedactedFindingExportRemovesPlantedSecrets(t *testing.T) {
 		"KEEP-SUMMARY the key "+synQueryKey+" and "+synBinary+" were accepted",
 		"curl -H 'Authorization: Token "+synPasted+"' http://evidence.local/\nleaked "+synAWSKey,
 		"password: "+synRemark,
-		"KEEP-REPORT session "+synCookie+" basic "+synBasicPass+"\n\n![shot]("+shot+")\n")
+		"KEEP-REPORT session "+synCookie+" basic "+synBasicPass+" raw "+synRawForm+"\n\n![shot]("+shot+")\n![step\none]("+shot+")\n")
 	update(other.FindingID, "Replay of "+synBearer, "see title", "", "", "")
 
 	secrets := []string{synCookie, synSetCookie, synBearer, synBasic, synBasicPass, synAPIKey, synQueryKey, synFormPass, synShortPass,
-		synJSONPass, synNested, synMultipart, synXML, synPasted, synRemark, synAWSKey, synUserinfo, synBinary, synOversize, synSessionResp}
+		synJSONPass, synNested, synMultipart, synXML, synPasted, synRemark, synAWSKey, synUserinfo, synBinary, synOversize, synSessionResp, synRawForm}
 	assertClean := func(where, text string) {
 		t.Helper()
 		for _, secret := range secrets {
@@ -266,7 +294,7 @@ func TestRedactedFindingExportRemovesPlantedSecrets(t *testing.T) {
 			}
 			all.Write(data)
 		}
-		for _, marker := range []string{"KEEP-TITLE", "KEEP-SUMMARY", "KEEP-REPORT", "KEEP-NOTE", "KEEP-REQ-MARKER", "KEEP-GZIP-MARKER", "KEEP-XML-MARKER",
+		for _, marker := range []string{"KEEP-TITLE", "KEEP-SUMMARY", "KEEP-REPORT", "KEEP-NOTE", "KEEP-REQ-MARKER", "KEEP-GZIP-MARKER", "KEEP-XML-MARKER", "KEEP-RAW-MARKER",
 			"theme=", "page=2", "HttpOnly", "Bearer [REDACTED]", "screenshot omitted", "body omitted", "original evidence"} {
 			if !strings.Contains(all.String(), marker) {
 				t.Errorf("redacted export%s lost %q", mode, marker)

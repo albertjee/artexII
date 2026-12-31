@@ -49,13 +49,11 @@ Redaction works by recognising where secrets usually appear. Read the content be
 type exportRedactor struct {
 	secrets  map[string]bool
 	replacer *strings.Replacer
-	bodies   map[string]redactedBody
+	scanned  map[string]bool // bodies already scanned
 }
 
-type redactedBody struct{ text, omitted string }
-
 func newExportRedactor() *exportRedactor {
-	return &exportRedactor{secrets: map[string]bool{}, bodies: map[string]redactedBody{}}
+	return &exportRedactor{secrets: map[string]bool{}, scanned: map[string]bool{}}
 }
 
 // notSecrets are words that commonly follow a sensitive name without being the
@@ -81,6 +79,15 @@ func (r *exportRedactor) hide(value string) string {
 		return value
 	}
 	r.add(value)
+	if scheme, credential, ok := strings.Cut(value, " "); ok {
+		switch strings.ToLower(scheme) {
+		case "bearer", "basic", "token", "digest":
+			r.add(credential)
+			if decoded, isBasic := decodeBasic(credential); isBasic && strings.EqualFold(scheme, "basic") {
+				r.basicCredential(decoded)
+			}
+		}
+	}
 	if decoded, err := url.QueryUnescape(value); err == nil {
 		r.add(decoded)
 	}
@@ -152,7 +159,9 @@ func (r *exportRedactor) text(s string) string {
 	if s == "" {
 		return s
 	}
-	return db.RedactFindingSecrets(r.scrub(r.replaceKnown(s)))
+	// Replace again: the location rules may have just found one that also
+	// appears elsewhere in s.
+	return db.RedactFindingSecrets(r.replaceKnown(r.scrub(r.replaceKnown(s))))
 }
 
 // scan records the secrets recognisable in s.
@@ -177,16 +186,28 @@ func sensitiveName(name string) bool {
 		name = parts[len(parts)-1]
 	}
 	switch name {
-	case "auth", "pass", "pw", "sid", "session", "sig", "otp", "pin", "jwt":
+	case "auth", "xauth", "xsession", "pass", "pw", "sid", "session", "sig", "otp", "pin", "jwt":
 		return true
 	}
-	for _, part := range []string{"password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "accesskey",
+	for _, part := range []string{"password", "passwd", "passphrase", "passcode", "userpass", "pwd", "secret", "token", "apikey", "accesskey",
 		"privatekey", "authkey", "authorization", "cookie", "credential", "sessionid", "sessid", "signature", "csrf", "xsrf"} {
 		if strings.Contains(name, part) {
 			return true
 		}
 	}
 	return false
+}
+
+// quotedEnd is closingQuote for a value that may have been cut off: without the
+// closing delimiter the rest of the line is the value.
+func quotedEnd(s, delim string) int {
+	if end := closingQuote(s, delim); end >= 0 {
+		return end
+	}
+	if end := strings.IndexByte(s, '\n'); end >= 0 {
+		return len(strings.TrimRight(s[:end], "\r"))
+	}
+	return len(s)
 }
 
 // replaceGroup rewrites capture group n of every match of re.
@@ -255,12 +276,14 @@ func closingQuote(s, delim string) int {
 }
 
 var (
-	imagePattern     = regexp.MustCompile(`!\[[^\]\n]*\]\([^)\n]*\)|(?i:<img\b[^>]*(?:findings/screenshots|data:image)[^>]*>)|data:image/[^;,\s]+;base64,[A-Za-z0-9+/=]+`)
+	imagePattern     = regexp.MustCompile(`!\[[^\]]*\]\([^)\n]*\)|(?i:<img\b[^>]*(?:findings/screenshots|data:image)[^>]*>)|data:image/[^;,\s]+;base64,[A-Za-z0-9+/=]+`)
 	privateKeyRE     = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
 	headerNameRE     = regexp.MustCompile("(?m)(^[ \t>*+-]*|[\"'`]|\\\\r\\\\n|\\\\n)([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*")
-	quotedKeyRE      = regexp.MustCompile(`\\*["']([A-Za-z0-9_.\[\] -]+?)\\*["'][ \t\r\n]*:[ \t\r\n]*`)
+	quotedKeyRE      = regexp.MustCompile(`\\*["']([A-Za-z0-9_.\[\] -]+?)\\*["'][ \t\r\n]*(?::|=>)[ \t\r\n]*`)
 	pairNameRE       = regexp.MustCompile(`([A-Za-z0-9_.%\[\]-]+)=`)
-	xmlElementRE     = regexp.MustCompile(`<([A-Za-z0-9_.:-]+)(?:\s[^<>]*)?>([^<]+)</`)
+	labelNameRE      = regexp.MustCompile("(?i)(?:password|passwd|passphrase|passcode|pwd|secret|token|api[_ -]?key)[A-Za-z0-9_-]*[*_`]*[ \t]*(?::=|==|[:=])")
+	formShapeRE      = regexp.MustCompile(`^[A-Za-z0-9_.%+\[\]-]+=[^\r\n]*$`)
+	xmlElementRE     = regexp.MustCompile(`<([A-Za-z0-9_.:-]+)(?:\s[^<>]*)?>((?:<!\[CDATA\[(?s:.*?)\]\]>|[^<])+)</`)
 	htmlTagRE        = regexp.MustCompile(`<[A-Za-z][^<>]*>`)
 	htmlNameRE       = regexp.MustCompile(`(?i)\s(?:name|id|type|property)\s*=\s*["']?([A-Za-z0-9_.:\[\]-]+)`)
 	htmlValueRE      = regexp.MustCompile(`(?i)\s(?:value|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
@@ -279,10 +302,14 @@ func (r *exportRedactor) scrub(s string) string {
 	s = replaceValues(s, headerNameRE, r.headerValue)
 	s = replaceValues(s, quotedKeyRE, r.quotedKeyValue)
 	s = replaceValues(s, pairNameRE, r.pairValue)
+	s = replaceValues(s, labelNameRE, r.labelValue)
 	s = replaceGroup(s, xmlElementRE, 2, func(m []string) (string, bool) {
 		name := m[1][strings.LastIndex(m[1], ":")+1:]
 		if !sensitiveName(name) || strings.TrimSpace(m[2]) == "" {
 			return "", false
+		}
+		if inner, ok := strings.CutPrefix(m[2], "<![CDATA["); ok {
+			return "<![CDATA[" + r.hide(strings.TrimSuffix(inner, "]]>")) + "]]>", true
 		}
 		return r.hide(m[2]), true
 	})
@@ -344,7 +371,8 @@ func (r *exportRedactor) basicCredential(userPass string) {
 // headerValue handles "Name: value" lines, as captured or pasted into text.
 func (r *exportRedactor) headerValue(m []string, rest string) (int, string) {
 	prefix, name := m[1], strings.ToLower(m[2])
-	if !sensitiveName(name) {
+	// A "...-Key" header, such as Ocp-Apim-Subscription-Key, carries a credential.
+	if !sensitiveName(name) && !strings.HasSuffix(name, "-key") {
 		return 0, ""
 	}
 	end := strings.IndexAny(rest, "\r\n")
@@ -415,8 +443,8 @@ func (r *exportRedactor) quotedKeyValue(m []string, rest string) (int, string) {
 	slashes := len(rest) - len(strings.TrimLeft(rest, `\`))
 	if slashes < len(rest) && (rest[slashes] == '"' || rest[slashes] == '\'') {
 		delim := rest[:slashes+1]
-		end := closingQuote(rest[len(delim):], delim)
-		if end <= 0 {
+		end := quotedEnd(rest[len(delim):], delim)
+		if end == 0 {
 			return 0, ""
 		}
 		return len(delim) + end, delim + r.hide(rest[len(delim):len(delim)+end])
@@ -443,20 +471,79 @@ func (r *exportRedactor) pairValue(m []string, rest string) (int, string) {
 		return 0, ""
 	}
 	if q := rest[:1]; q == `"` || q == "'" {
-		end := closingQuote(rest[1:], q)
-		if end <= 0 {
+		end := quotedEnd(rest[1:], q)
+		if end == 0 {
 			return 0, ""
 		}
 		return 1 + end, q + r.hide(rest[1:1+end])
 	}
-	end := strings.IndexAny(rest, "&;# \t\r\n\"'<>`\\")
+	end := strings.IndexAny(rest, "& \t\r\n\"'<>`\\")
 	if end < 0 {
 		end = len(rest)
+	}
+	// ";" separates pairs only before a space or at the end; "#" may be part of
+	// a password typed unencoded.
+	for end > 0 && rest[end-1] == ';' {
+		end--
 	}
 	if end == 0 {
 		return 0, ""
 	}
+	// The value may instead be followed by another pair or a fragment.
+	if i := strings.IndexAny(rest[:end], ";#"); i > 0 {
+		r.add(rest[:i])
+	}
 	return end, r.hide(rest[:end])
+}
+
+// labelValue handles credentials written out in prose, Markdown or code, such as
+// "**Password**: x" or "token = x".
+func (r *exportRedactor) labelValue(_ []string, rest string) (int, string) {
+	lead := rest[:len(rest)-len(strings.TrimLeft(rest, "*_ \t"))]
+	value := rest[len(lead):]
+	if value == "" {
+		return 0, ""
+	}
+	if q := value[:1]; q == `"` || q == "'" || q == "`" {
+		end := quotedEnd(value[1:], q)
+		if end == 0 {
+			return 0, ""
+		}
+		return len(lead) + 1 + end, lead + q + r.hide(value[1:1+end])
+	}
+	end := strings.IndexAny(value, " \t\r\n\"'<>`&")
+	if end < 0 {
+		end = len(value)
+	}
+	word := strings.TrimRight(value[:end], ".,;:)]}*_")
+	if word == "" || strings.HasPrefix(word, "[REDACTED") {
+		return 0, ""
+	}
+	// A short plain word is as likely to be prose as a secret: remove it here only.
+	if len(word) < 12 && strings.Trim(word, "abcdefghijklmnopqrstuvwxyz") == "" {
+		return len(lead) + len(word), lead + redactedMark
+	}
+	return len(lead) + len(word), lead + r.hide(word)
+}
+
+// formBody redacts an urlencoded body field by field. Only "&" separates fields,
+// so a value sent without percent-encoding is removed whole. It reports false
+// when the text is not such a body or holds nothing sensitive.
+func (r *exportRedactor) formBody(body string) (string, bool) {
+	line := strings.TrimRight(body, "\r\n")
+	if !formShapeRE.MatchString(line) {
+		return "", false
+	}
+	found := false
+	parts := strings.Split(line, "&")
+	for i, part := range parts {
+		name, value, ok := strings.Cut(part, "=")
+		if ok && value != "" && (sensitiveName(name) || strings.EqualFold(name, "key")) {
+			parts[i] = name + "=" + r.hide(value)
+			found = true
+		}
+	}
+	return strings.Join(parts, "&"), found
 }
 
 func (r *exportRedactor) htmlTag(tag string) string {
@@ -532,6 +619,8 @@ func (r *exportRedactor) jsonBody(body string) (string, bool) {
 func (r *exportRedactor) body(text string) string {
 	if out, ok := r.jsonBody(text); ok {
 		text = out
+	} else if out, ok := r.formBody(text); ok {
+		text = out
 	}
 	return r.text(text)
 }
@@ -549,7 +638,7 @@ func (r *exportRedactor) scanFindings(fs []*db.DBFinding, stageDir string) error
 				r.scan(field)
 			}
 			for _, side := range []string{"request", "response"} {
-				if _, err := r.readBody(store, b.Snapshot, side); err != nil {
+				if err := r.scanBody(store, b.Snapshot, side); err != nil {
 					return err
 				}
 			}
@@ -558,30 +647,47 @@ func (r *exportRedactor) scanFindings(fs []*db.DBFinding, stageDir string) error
 	return nil
 }
 
-// readBody returns the decoded text of one captured body, or why it cannot be
-// included. Its secrets are recorded either way, as far as they can be read.
-// The result is not yet redacted.
-func (r *exportRedactor) readBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string) (redactedBody, error) {
+// scanBody records the secrets of one captured body, as far as it can be read,
+// whether or not the body itself can be included.
+func (r *exportRedactor) scanBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string) error {
 	hash, head := snapshot.ReqHash, snapshot.ReqHead
 	if side == "response" {
 		hash, head = snapshot.RespHash, snapshot.RespHead
 	}
-	encoding := contentEncoding(head)
-	key := hash + "\x00" + encoding
-	if out, ok := r.bodies[key]; ok {
-		return out, nil
+	key := hash + "\x00" + contentEncoding(head)
+	if r.scanned[key] {
+		return nil
 	}
+	data, _, err := readRedactableBody(store, snapshot, side)
+	if err != nil {
+		return err
+	}
+	text := string(data)
+	r.jsonBody(text)
+	r.formBody(text)
+	r.scan(text)
+	r.scanned[key] = true
+	return nil
+}
+
+// readRedactableBody returns the decoded bytes of one captured body and, when
+// they cannot be included in a redacted export, why not.
+func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string) (data []byte, omitted string, err error) {
+	head := snapshot.ReqHead
+	if side == "response" {
+		head = snapshot.RespHead
+	}
+	encoding := contentEncoding(head)
 	f, _, err := store.OpenBody(snapshot, side)
 	if err != nil {
-		return redactedBody{}, err
+		return nil, "", err
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxRedactBodyBytes+1))
 	if err != nil {
-		return redactedBody{}, err
+		return nil, "", err
 	}
-	var out redactedBody
-	data := raw
+	data = raw
 	if encoding != "" {
 		decoded, err := decodeBody(raw, encoding)
 		switch {
@@ -590,24 +696,16 @@ func (r *exportRedactor) readBody(store *evidence.Store, snapshot db.TrafficEvid
 		case !isText(raw):
 			// Some recordings keep the header of a body that was already decoded,
 			// so readable text is still used.
-			out.omitted = "could not be decoded from " + strconv.Quote(encoding)
+			omitted = "could not be decoded from " + strconv.Quote(encoding)
 		}
 	}
 	if len(raw) > maxRedactBodyBytes || len(data) > maxRedactBodyBytes {
-		out.omitted = fmt.Sprintf("larger than %d bytes", maxRedactBodyBytes)
-		data = data[:min(len(data), maxRedactBodyBytes)]
+		return data[:min(len(data), maxRedactBodyBytes)], fmt.Sprintf("larger than %d bytes", maxRedactBodyBytes), nil
 	}
-	r.jsonBody(string(data))
-	r.scan(string(data))
-	if out.omitted == "" {
-		if isText(data) {
-			out.text = string(data)
-		} else {
-			out.omitted = "binary content"
-		}
+	if omitted == "" && !isText(data) {
+		omitted = "binary content"
 	}
-	r.bodies[key] = out
-	return out, nil
+	return data, omitted, nil
 }
 
 func contentEncoding(head string) string {

@@ -15,6 +15,8 @@ func fakeLookPath(name string) (string, error) {
 	switch name {
 	case "npm":
 		return `C:\node\npm.cmd`, nil
+	case `C:\My Tools\shim`:
+		return `C:\My Tools\shim.cmd`, nil
 	case "curl":
 		return `C:\Windows\curl.exe`, nil
 	}
@@ -53,9 +55,11 @@ func TestRenderCommandRefusesQuotedPlaceholders(t *testing.T) {
 		"cmd.exe --% /c echo {v}", "echo `{v}", "curl -d @{v}",
 		"<# ' #> echo '{v}'", "echo a)# '\necho {v}",
 		"echo {v}{v}", "echo 'a'{v}", "echo {v}'a'",
+		"echo a` #' {v} '", "echo hi # {v}", "echo hi <# {v} #>",
+		`tool C:\data\{v}\ next`, `tool {v}-x\; done`, `tool 'C:\Program Files\' {v}`, `tool "C:\Program Files\" {v}`,
 	}
 	posix := []string{
-		`echo "\" {v}"`, `echo \{v}`, `echo ${v}`, `echo $'\' {v}'`,
+		`echo "\" {v}"`, `echo \{v}`, `echo ${v}`, `echo $'\' {v}'`, `echo a\ #' {v} '`, "echo a\\\n#' {v} '", "echo hi # {v}",
 		"echo `echo {v}`", "cat <<EOF\n{v}\nEOF", "echo \"`echo \"x\"` {v}\"",
 	}
 	params := map[string]any{"v": "s3cretval"}
@@ -74,7 +78,7 @@ func TestRenderCommandRefusesQuotedPlaceholders(t *testing.T) {
 
 func TestRenderCommandAcceptsUnquotedPlaceholders(t *testing.T) {
 	templates := []string{
-		"echo {v}", `echo "x" {v}`, `echo 'a''b' {v}`, "# it's\necho {v}", "echo {v} # it's {v}",
+		"echo {v}", `echo "x" {v}`, `echo 'a''b' {v}`, "# it's\necho {v}", "echo {v} # it's",
 		`echo "$HOME" {v}`, `echo "$(date)" {v}`, `echo "${HOME}/x" {v}`, "curl https://x/#/{v}",
 		"tool --x={v} -p{v}", "ssh user@{v}", `awk '{print $1}' {v}`, "echo {v}; echo done", "cat <<< {v}",
 	}
@@ -113,13 +117,11 @@ func TestRenderCommandWindowsValues(t *testing.T) {
 		{"tool {v} next", map[string]any{"v": []any{1.0, 2.0}}, false},
 		{"curl {v}", map[string]any{"v": "http://h/?a=1&b=%20;c,d^(e)!"}, false},
 		{"tool {v}", map[string]any{"v": "line one\nline two"}, false},
-		{"echo hi # {v}", map[string]any{"v": "a\ncalc"}, true},
-		{"echo hi <# {v} #>", map[string]any{"v": "#> calc"}, true},
 	} {
 		if got := refused(t, true, tc.template, tc.params); got != tc.refused {
 			t.Errorf("template %q params %q: refused=%v, want %v", tc.template, tc.params, got, tc.refused)
 		}
-		if tc.params["v"] == "--%" || tc.params["v"] == "%" || strings.Contains(tc.template, "#") {
+		if tc.params["v"] == "--%" || tc.params["v"] == "%" {
 			continue
 		}
 		if refused(t, false, tc.template, tc.params) {
@@ -136,6 +138,7 @@ func TestRenderCommandBatchTargets(t *testing.T) {
 	templates := []string{
 		"run.cmd {v}", `& "C:\Program Files\x\Run.BAT" {v}`, "cmd /c echo {v}", `C:\Windows\System32\cmd.exe /c echo {v}`,
 		"& $env:ComSpec /c echo {v}", "npm view {v}", "Start-Process npm {v}", `.\scan {v}`, "$t='x.cmd'; & $t {v}",
+		`& "C:\My Tools\shim" {v}`, `tools\scan {v}`, `.\scan.v2 {v}`, `echo 1; & "..\a b\scan" {v}`,
 	}
 	values := []string{"a&b", "a|b", "%OS%", "a^b", "a<b", "a>b", "a!b", "a(b", "a)b", "a\nb", "a\rb", "a=b", "a,b", "a;b", "a & b"}
 	for _, template := range templates {
@@ -146,6 +149,18 @@ func TestRenderCommandBatchTargets(t *testing.T) {
 		}
 		if refused(t, true, template, map[string]any{"v": "plain value"}) {
 			t.Errorf("template %q refused a plain value", template)
+		}
+	}
+	// The value completes the command name.
+	for _, template := range []string{`& C:\tools\{t} {v}`, `C:\tools\{t} {v}`, `echo 1 | C:\tools\{t} {v}`} {
+		if !refused(t, true, template, map[string]any{"t": "x.cmd", "v": "a&b"}) {
+			t.Errorf("template %q with a batch command value was accepted", template)
+		}
+	}
+	// A path in an argument is not a command.
+	for _, template := range []string{`curl -o out/page {v}`, `curl -H "Accept: application/json" {v}`, `tools\scan.exe {v}`, `curl -A "Mozilla/5.0 (compatible; Googlebot/2.1)" {v}`, `curl -H 'X: (a/b)' {v}`} {
+		if refused(t, true, template, map[string]any{"v": "http://h/?a=1&b=2"}) {
+			t.Errorf("template %q refused a URL", template)
 		}
 	}
 	// The value itself names the command.

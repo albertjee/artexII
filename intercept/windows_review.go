@@ -31,7 +31,8 @@ func (w windowsReviewWords) word(word *syntax.Word) (string, bool) {
 	switch part := word.Parts[0].(type) {
 	case *syntax.Lit:
 		return raw, raw == part.Value &&
-			!strings.ContainsAny(raw, "\"'‘’“”$(){}<>|;,&@*?[]~") &&
+			!strings.HasPrefix(raw, "~") && // the home directory; elsewhere in a name ~ is literal
+			!strings.ContainsAny(raw, "\"'‘’“”$(){}<>|;,&@*?[]") &&
 			strings.IndexByte(raw, 0x60) < 0 &&
 			strings.IndexFunc(raw, unicode.IsSpace) < 0
 	case *syntax.SglQuoted:

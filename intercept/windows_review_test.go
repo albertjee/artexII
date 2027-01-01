@@ -36,9 +36,15 @@ func TestWindowsReviewLiteralPathForms(t *testing.T) {
 	content := "print('literal fixture')\n"
 	path := writeWindowsReviewScript(t, directory, "fixture.py", content)
 	bracketPath := writeWindowsReviewScript(t, brackets, "fixture.py", content)
+	shortNames := t.TempDir()
+	if err := os.Mkdir(filepath.Join(shortNames, "RUNNER~1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shortPath := writeWindowsReviewScript(t, filepath.Join(shortNames, "RUNNER~1"), "fixture.py", content)
 	tests := []struct {
 		name, tool, cwd, command, want string
 	}{
+		{"unquoted short name", "Bash", shortNames, "cd RUNNER~1; python fixture.py", shortPath},
 		{"single quote", "Bash", start, "cd '" + directory + "'; python fixture.py", path},
 		{"double quote and mixed-case alias", "Bash", start, `ChDiR "` + directory + `"; python fixture.py`, path},
 		{"forward slash", "Bash", start, `cd "` + filepath.ToSlash(directory) + `"; python fixture.py`, path},

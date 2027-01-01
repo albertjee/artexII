@@ -163,10 +163,21 @@ func defaultToRunDir(m map[string]any, tool string) {
 }
 
 // resolveConfinedPath resolves rawPath relative to hostRoot/defaultSubdir (if
-// relative) or directly (if absolute), follows symlinks and junctions, and
-// verifies the resulting path stays within hostRoot.
+// relative) or directly (if absolute), and verifies the resulting path stays
+// within hostRoot.
 func resolveConfinedPath(hostRoot, defaultSubdir, rawPath string) (string, bool) {
-	absRoot, err := filepath.Abs(hostRoot)
+	candidate := strings.TrimSpace(rawPath)
+	if !filepath.IsAbs(candidate) && strings.TrimSpace(defaultSubdir) != "" {
+		candidate = filepath.Join(defaultSubdir, candidate)
+	}
+	return ResolveWorkspacePath(hostRoot, candidate)
+}
+
+// ResolveWorkspacePath follows every symlink and junction on path, which may not
+// exist yet, and reports whether the result stays within root. A relative path is
+// read from root.
+func ResolveWorkspacePath(root, path string) (string, bool) {
+	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return "", false
 	}
@@ -174,16 +185,10 @@ func resolveConfinedPath(hostRoot, defaultSubdir, rawPath string) (string, bool)
 	if err != nil {
 		return "", false
 	}
-
-	candidate := strings.TrimSpace(rawPath)
-	if !filepath.IsAbs(candidate) {
-		base := absRoot
-		if strings.TrimSpace(defaultSubdir) != "" {
-			base = filepath.Join(absRoot, defaultSubdir)
-		}
-		candidate = filepath.Join(base, candidate)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(absRoot, path)
 	}
-	absCand, err := filepath.Abs(candidate)
+	absCand, err := filepath.Abs(path)
 	if err != nil {
 		return "", false
 	}

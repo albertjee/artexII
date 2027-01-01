@@ -1,4 +1,4 @@
-Rev 1.11 | 2026-12-31
+Rev 1.12 | 2027-01-01
 
 # Changelog
 
@@ -23,12 +23,13 @@ All notable changes to this project are documented in this file. The format is b
 - **A custom command tool parameter could break out of its PowerShell string.** Values were quoted for a Unix shell but run in PowerShell, and a value containing `{name}` could be substituted again.
 - **A custom tool edited or deleted during a session no longer runs** from that session's older copy.
 - **Stdio MCP servers no longer search their work directory** for programs that `cmd.exe` starts.
-- **Traffic HAR exports, task reports and evidence body downloads are redacted by default.** The originals are a checkbox that starts unchecked; scripts need `redact=false`. HAR file names end in `-redacted` or `-raw`. A binary or very large evidence body cannot be redacted, so its download is refused with a hint, and a redacted HAR leaves it out. What the console shows and what ARTEX stores are unchanged, except that copying a report copies the redacted text.
-- **Exports also remove command line passwords and YAML `name:`/`value:` secrets,** and a cookie value made of ordinary words no longer blanks those words elsewhere in the export.
+- **Traffic HAR exports, task reports and evidence body downloads are redacted by default.** For reports and evidence bodies the originals are a checkbox that starts unchecked; scripts, and HAR exports, need `redact=false`. HAR file names end in `-redacted` or `-raw`. A binary or very large evidence body cannot be redacted, so its download is refused with a hint, and a redacted HAR leaves it out. What the console shows and what ARTEX stores are unchanged, except that copying a report copies the redacted text.
+- **Exports also remove command line passwords and YAML `name:`/`value:` secrets,** and a cookie set by a target no longer blanks ordinary report text. A cookie value that does not look like a token is removed only where it appears as a cookie.
 - **File tools follow junctions and symbolic links before checking the task workspace.** `Read`, `Write`, `Edit`, `MultiEdit`, `LS`, `Glob` and `Grep` refuse a path that leads out of it through a link, and `Grep` refuses a directory that holds a link to a text file outside it. Links that stay inside keep working.
-- **A command tool parameter can no longer become code for an interpreter** such as `python -c`, `node -e` or `iex`. Passing parameters to a script file still works.
-- **Custom HTTP tool parameters are encoded for the place they are used in** (URL path, query, JSON, form), and line breaks in headers are refused. Pass plain values: one that is already encoded is encoded again, and one placeholder cannot carry several query parameters.
-- **Recognised credentials in a custom tool's code, URL and body are masked** in model reviews and approval records. What runs is unchanged.
+- **The workspace file browser and report screenshot copying no longer follow junctions or symbolic links out of the data directory.** Deleting a link removes only the link.
+- **A command tool parameter is refused where it would become interpreter code, an interpreter option or a loaded module,** as with `python -c`, `node -e` or `iex`. Passing parameters to a script file still works.
+- **Custom HTTP tool parameters are encoded for the place they are used in** (URL path, query, JSON, form), cannot extend the host, and line breaks in headers are refused. Pass plain values: one that is already encoded is encoded again, and one placeholder cannot carry several query parameters.
+- **Recognised credentials in a custom tool's code, URL and body are masked** in model reviews and approval records, including approvals to create or update a tool. In code, only known token formats and random-looking values are masked, so the reviewer still sees what runs. Your own rules are checked against the unmasked call, now including headers and proxy.
 - **PostgreSQL can use separate roles for ARTEX and for tests.** `setup-db-roles.ps1` sets them up; ARTEX's role can then no longer create databases and the test role cannot connect to ARTEX's database. `verify-local.ps1` now needs the test role's connection in `ARTEX_TEST_ADMIN_DSN` instead of using `config.json`.
 - **Finding exports are redacted by default** (Markdown, ZIP, CSV and JSON). The raw export is a checkbox that starts unchecked; scripts need `redact=false`. A redacted ZIP has no screenshots or `.bin` files, and binary or very large bodies are left out. Headers named like `X-Custom-Auth` are redacted too. Redaction recognises where secrets usually appear, so check a bundle before sharing it.
 - **Unmatched MCP and custom HTTP calls wait for approval when the model judge is off**, and custom HTTP tools are always gated. The approver sees the method, URL, body, headers and proxy of a custom HTTP call, with recognised credentials masked. An `allow` rule on the tool name exempts a trusted MCP server.

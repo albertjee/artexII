@@ -609,24 +609,42 @@ func TestEffectiveDefaultsAreReported(t *testing.T) {
 	}
 }
 
-// A person or model cannot judge a request without its method and address.
-// Configured header values stay out of the review.
+// A person or model cannot judge a request without its method, address, proxy
+// and headers. Configured credentials are masked; where a parameter lands is not.
 func TestCustomHTTPRequestIsReviewed(t *testing.T) {
 	d := definitionDB(t)
 	addExecTool(t, d, "gate_web", "http",
-		`{"method":"post","url":"https://example.test/{path}","headers":{"Authorization":"Bearer CONFIGURED-SECRET"},"body":"id={path}"}`,
+		`{"method":"post","url":"https://example.test/{path}","body":"id={path}",
+		"proxy":"http://user:CONFIGURED-PASS@ss@proxy.test:8080","use_recording_proxy":true,
+		"headers":{"Authorization":"Bearer CONFIGURED-SECRET","X-Api-Key":"CONFIGURED-KEY-{path}-CONFIGURED-TAIL",
+		"Cookie":"sid=CONFIGURED-COOKIE; role={path}; CONFIGURED-BARE","X-Target":"host-{path}.internal",
+		"X-Forward":"Basic CONFIGURED-BASIC=="}}`,
 		`{"type":"object","properties":{"path":{"type":"string","default":"admin"}}}`)
 	g, ic := newGate(t, d, map[string]string{"llm_judge_enabled": "false", "llm_judge_ask_timeout_seconds": "1"})
 	if held, blocked := gateCall(t, d, g, ic, "gate_web", `{}`, noAnswer); !held || !blocked {
 		t.Fatalf("held=%v blocked=%v, want both true", held, blocked)
 	}
 	_, input := latestApproval(t, d)
-	for _, want := range []string{"POST", "https://example.test/admin", "id=admin", "Authorization"} {
+	for _, want := range []string{"POST", "https://example.test/admin", "id=admin",
+		"http://***@proxy.test:8080", `"use_recording_proxy": true`,
+		"Bearer ***", "***admin***", "sid=***; role=admin; ***", "host-admin.internal", "Basic ***"} {
 		if !strings.Contains(input, want) {
 			t.Errorf("approval lacks %q: %s", want, input)
 		}
 	}
-	if strings.Contains(input, "CONFIGURED-SECRET") {
-		t.Error("approval contains a configured header value")
+	if strings.Contains(input, "CONFIGURED") {
+		t.Errorf("approval contains a configured credential: %s", input)
+	}
+}
+
+// Other tool kinds never copy proxy or header fields of their definition.
+func TestCommandReviewLeavesOutRequestFields(t *testing.T) {
+	d := definitionDB(t)
+	addExecTool(t, d, "gate_extra", "command",
+		`{"command":"echo hi","proxy":"http://u:CONFIGURED@p","headers":{"Authorization":"CONFIGURED"}}`, `{}`)
+	_, ic := newGate(t, d, nil)
+	reviewed, err := ic.ReviewArguments("gate_extra", []byte(`{}`))
+	if err != nil || strings.Contains(string(reviewed), "CONFIGURED") {
+		t.Fatalf("review %s, %v", reviewed, err)
 	}
 }

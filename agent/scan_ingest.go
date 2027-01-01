@@ -159,6 +159,10 @@ func openScanFile(ctx context.Context, rawPath string) (*os.File, error) {
 	if err != nil || !filepath.IsLocal(rel) {
 		return nil, outside
 	}
+	// OpenRoot follows a link at the root itself, so that one is refused here.
+	if fi, err := os.Lstat(absRoot); err != nil || fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, outside
+	}
 	dir, err := os.OpenRoot(absRoot)
 	if err != nil {
 		return nil, notFound

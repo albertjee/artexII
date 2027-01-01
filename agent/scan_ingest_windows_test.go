@@ -73,3 +73,26 @@ func TestIngestScanOutputBelowJunction(t *testing.T) {
 		t.Errorf("missing file: %s", out)
 	}
 }
+
+// A run directory that is itself a junction must not redirect reads.
+func TestIngestScanOutputRefusesJunctionRunDir(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scan := []byte(`{"commandline":"ffuf","results":[{"url":"https://app.example.com/ok","status":200,"length":10}]}`)
+	if err := os.WriteFile(filepath.Join(outside, "ffuf.json"), scan, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(root, "run")
+	junction(t, runDir, outside)
+	in, _ := json.Marshal(map[string]any{"path": "ffuf.json"})
+	res, err := NewToolSet(nil, "worker-1").ingestScanOutput().Call(WithRunInfo(context.Background(), RunInfo{WorkDir: runDir}), in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Errorf("read through a junction run directory: %s", res.Flatten())
+	}
+}

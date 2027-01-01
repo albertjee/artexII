@@ -312,9 +312,11 @@ var (
 	cookieValueRE  = regexp.MustCompile("^([A-Za-z0-9_.\\[\\]-]+)=([^;\\s\"'<>`\\\\]*)")
 	inlineAuthRE   = regexp.MustCompile("(?i)(?:authorization|authentication)[*_`\"']*[ \t]*[:=][ \t]*[*_`]*")
 	authSchemeRE   = regexp.MustCompile(`(?i)^(?:(?:bearer|basic|token|apikey|api-key|api_key|key|digest|jwt|oauth|sso-key|splunk)[ \t]+)?`)
-	objectRE       = regexp.MustCompile(`\{[^{}]*\}`)
-	nameMemberRE   = regexp.MustCompile(`(?i)\b(?:name|key|header|field)\\*["']?[ \t\r\n]*(?::|=>)[ \t\r\n]*\\*["']([A-Za-z0-9_.\[\] -]+)\\*["']`)
-	valueMemberRE  = regexp.MustCompile(`(?i)\bvalue\\*["']?[ \t\r\n]*(?::|=>)[ \t\r\n]*`)
+	// A path, a URL, a CVE number or a severity rating.
+	notCellSecretRE = regexp.MustCompile(`(?i)^(?:\.{0,2}/\S*|https?://\S*|CVE-\d{4}-\d+|critical|high|medium|low|info|informational)$`)
+	objectRE        = regexp.MustCompile(`\{[^{}]*\}`)
+	nameMemberRE    = regexp.MustCompile(`(?i)\b(?:name|key|header|field)\\*["']?[ \t\r\n]*(?::|=>)[ \t\r\n]*\\*["']([A-Za-z0-9_.\[\] -]+)\\*["']`)
+	valueMemberRE   = regexp.MustCompile(`(?i)\bvalue\\*["']?[ \t\r\n]*(?::|=>)[ \t\r\n]*`)
 )
 
 // maxDecodeDepth bounds how often a value that was percent-encoded repeatedly is decoded.
@@ -476,22 +478,31 @@ func (r *exportRedactor) curlCookie(_ []string, rest string) (int, string) {
 func (r *exportRedactor) inlineAuth(_ []string, rest string) (int, string) {
 	scheme := authSchemeRE.FindString(rest)
 	value := rest[len(scheme):]
-	if end := strings.IndexAny(value, " \t\r\n\"'<>`,;\\"); end >= 0 {
+	// Checked first: a value already removed must not be read again to the end
+	// of the line.
+	if strings.HasPrefix(value, "[REDACTED") {
+		return 0, ""
+	}
+	if end := strings.IndexAny(value, " \t\r\n\"'<>`,;&\\"); end >= 0 {
 		value = value[:end]
 	}
 	value = strings.TrimRight(value, ".:)]}*_")
-	if len(value) < 8 || strings.HasPrefix(value, "[REDACTED") {
+	if value == "" {
 		return 0, ""
 	}
-	// A short lowercase word is prose, as in "Basic authentication", unless a
-	// "...key" scheme says otherwise; even then it is removed here only.
-	if len(value) < 20 && strings.Trim(value, "abcdefghijklmnopqrstuvwxyz") == "" {
-		if !strings.Contains(strings.ToLower(scheme), "key") {
-			return 0, ""
-		}
-		return len(scheme) + len(value), scheme + redactedMark
+	// A short lowercase word may well be prose, so it is not removed elsewhere.
+	// Without a scheme before it, it is not taken for a secret at all.
+	prose := len(value) < 20 && strings.Trim(value, "abcdefghijklmnopqrstuvwxyz") == ""
+	if scheme == "" && (prose || len(value) < 8) {
+		return 0, ""
 	}
-	return len(scheme) + len(value), scheme + r.hide(value)
+	if !prose {
+		r.hide(value)
+		if decoded, ok := decodeBasic(value); ok && strings.EqualFold(strings.TrimSpace(scheme), "basic") {
+			r.basicCredential(decoded)
+		}
+	}
+	return len(scheme) + len(value), scheme + redactedMark
 }
 
 // tables handles Markdown tables: a sensitive column heading covers the cells
@@ -516,16 +527,32 @@ func (r *exportRedactor) tables(s string) string {
 			continue
 		}
 		for j := range cells {
-			switch {
-			case columns[j]:
+			if columns[j] {
 				cells[j] = r.hideCell(cells[j])
-			case sensitiveCell(cells[j]) && j+1 < len(cells) && !columns[j+1]:
-				cells[j+1] = r.hideCell(cells[j+1])
 			}
+		}
+		// A row of two cells reads as "name | value". Wider rows, and values that
+		// are plainly a reference or a rating, describe a weakness instead.
+		if first, last := dataCells(cells); last == first+1 && !columns[last] && sensitiveCell(cells[first]) &&
+			!notCellSecretRE.MatchString(strings.Trim(cells[last], " \t\r*_`")) {
+			cells[last] = r.hideCell(cells[last])
 		}
 		lines[i] = strings.Join(cells, "|")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// dataCells returns the indexes of the first and last cell of a row, without the
+// empty pieces outside its outer pipes.
+func dataCells(cells []string) (first, last int) {
+	first, last = 0, len(cells)-1
+	if strings.TrimSpace(cells[first]) == "" {
+		first++
+	}
+	if last > first && strings.TrimSpace(cells[last]) == "" {
+		last--
+	}
+	return first, last
 }
 
 // tableRule reports whether line is the |---|:--:| row under a table heading.
@@ -1036,6 +1063,20 @@ func (r *exportRedactor) findings(fs []*db.DBFinding) []*db.DBFinding {
 		out[i] = &c
 	}
 	return out
+}
+
+// noteUnreadable puts the omission notes in the remarks, for a format that does
+// not carry the binding notes. fs must be redacted copies.
+func (r *exportRedactor) noteUnreadable(fs []*db.DBFinding) {
+	for _, f := range fs {
+		for _, b := range f.TrafficBindings {
+			for _, side := range []struct{ name, hash string }{{"request", b.Snapshot.ReqHash}, {"response", b.Snapshot.RespHash}} {
+				if r.unreadable[side.hash] {
+					f.Remark = strings.TrimSpace(fmt.Sprintf("%s [evidence #%d: %s body could not be read and was left out]", f.Remark, b.ID, side.name))
+				}
+			}
+		}
+	}
 }
 
 // manifest describes a redacted binding. The hashes and lengths are kept under

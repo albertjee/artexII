@@ -139,14 +139,49 @@ func TestExportRedactorMarksOnce(t *testing.T) {
 	}
 }
 
+// Each case needs the secret to be removed from a second place too.
+func TestExportRedactorInlineAuth(t *testing.T) {
+	basic := base64.StdEncoding.EncodeToString([]byte("carol:plainPw4477"))
+	for name, c := range map[string]struct{ in, secret, keep string }{
+		"query token":        {"GET /cb?authorization=queryTok5566&page=2 KEEP\nquoted queryTok5566", "queryTok5566", "&page=2"},
+		"decoded basic":      {"we sent Authorization: Basic " + basic + " to it\nKEEP password plainPw4477", "plainPw4477", "to it"},
+		"short after scheme": {"KEEP we sent Authentication: Token ab12 to it", "ab12", "to it"},
+		"lower after scheme": {"KEEP we sent Authorization: Bearer lowercaseword to it", "lowercaseword", "to it"},
+	} {
+		r := newExportRedactor(t.Context(), nil)
+		r.scan(c.in)
+		if got := r.note(c.in); strings.Contains(got, c.secret) || !strings.Contains(got, c.keep) {
+			t.Errorf("%s: got %q", name, got)
+		}
+	}
+}
+
+// Table rows that describe a weakness are not credentials.
+func TestExportRedactorKeepsTableProse(t *testing.T) {
+	for _, in := range []string{
+		"| Password reset | /api/v1/reset |",
+		"| Weak password policy | CVE-2024-12345 |",
+		"| Missing CSRF token | High |",
+		"| Token endpoint | https://auth.example.test/issue |",
+		"| Password policy | minLength | enforced |",
+	} {
+		r := newExportRedactor(t.Context(), nil)
+		r.scan(in)
+		if got := r.note(in); got != in {
+			t.Errorf("got %q, want %q", got, in)
+		}
+	}
+}
+
 // A crafted line must not make redaction take quadratic time.
 func TestExportRedactorIsLinear(t *testing.T) {
 	for _, unit := range []string{`\r\ncookie:\r\n`, `\ncookie:`, `"cookie:`, "token=[REDACTED", "| password ", `-b "a=`,
-		`{"name":"password",`, "%3D%22", "Authorization: ", "<add key=", "token:;"} {
-		in := strings.Repeat(unit, (1<<20)/len(unit))
+		`{"name":"password",`, "%3D%22", "Authorization: ", "<add key=", "token:;", "authorization:[REDACTED", "authorization=x12345678&"} {
+		// "x " keeps the line from being read as one header.
+		in := "x " + strings.Repeat(unit, (1<<20)/len(unit))
 		start := time.Now()
 		newExportRedactor(t.Context(), nil).text(in)
-		if took := time.Since(start); took > 12*time.Second {
+		if took := time.Since(start); took > 5*time.Second {
 			t.Errorf("%q: 1 MiB took %s", unit, took)
 		}
 	}
@@ -184,7 +219,7 @@ func TestRedactedExportOmitsUnreadableBody(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", format, w.Code, w.Body)
 		}
-		if format == "md-single" || format == "json" {
+		if format != "md-zip" {
 			for _, note := range []string{"request body could not be read", "response body could not be read"} {
 				if !strings.Contains(w.Body.String(), note) {
 					t.Errorf("%s does not say %q", format, note)

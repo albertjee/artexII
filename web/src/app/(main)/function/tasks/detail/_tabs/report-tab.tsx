@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/utils";
@@ -15,14 +16,28 @@ export function ReportTab({ taskId }: { taskId: string }) {
   const { ui } = useUITranslation();
 
   const [report, setReport] = React.useState<string>("");
+  // The redacted text, fetched with the report so that Copy stays within the click.
+  const [shared, setShared] = React.useState("");
+  const [includeSecrets, setIncludeSecrets] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [copied, setCopied] = React.useState(false);
 
   React.useEffect(() => {
     let active = true;
     setLoading(true);
+    setShared("");
+    setIncludeSecrets(false);
     api
       .report(taskId)
+      .then((text) => {
+        if (active) setShared(text);
+      })
+      .catch(() => {
+        if (active) setShared("");
+      });
+    // The tab shows the report as stored.
+    api
+      .report(taskId, true)
       .then((text) => {
         if (active) setReport(text);
       })
@@ -38,8 +53,8 @@ export function ReportTab({ taskId }: { taskId: string }) {
   }, [taskId]);
 
   async function copy() {
-    if (!report) return;
-    const ok = await copyText(report);
+    const text = includeSecrets ? report : shared;
+    const ok = text !== "" && (await copyText(text));
     if (ok) {
       setCopied(true);
       toast.success(ui("screen.891604e7f54fb8"));
@@ -78,11 +93,22 @@ export function ReportTab({ taskId }: { taskId: string }) {
         <CardTitle className="flex items-center gap-2 text-sm">
           <FileTextIcon className="size-4" /> {ui("screen.023e8491f0b006")}
         </CardTitle>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {report && (
-            <Button size="sm" variant="outline" onClick={copy}>
-              {copied ? <CheckIcon /> : <CopyIcon />} {ui("screen.63d90d977348ab")}
-            </Button>
+            <>
+              <Checkbox
+                id="report-raw"
+                checked={includeSecrets}
+                onCheckedChange={(v) => setIncludeSecrets(v === true)}
+              />
+              <label htmlFor="report-raw" className="text-sm">
+                {ui("findingExport.raw")}
+              </label>
+              {includeSecrets ? <p className="text-destructive text-xs">{ui("download.rawWarning")}</p> : null}
+              <Button size="sm" variant="outline" onClick={copy}>
+                {copied ? <CheckIcon /> : <CopyIcon />} {ui("screen.63d90d977348ab")}
+              </Button>
+            </>
           )}
         </div>
       </CardHeader>

@@ -177,7 +177,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	if _, err := s.m.traffic.DeleteHost("evidence.local"); err != nil {
 		t.Fatal(err)
 	}
-	if w = req("GET", fmt.Sprintf("%s/%d/body?side=response&download=1", base, first), ""); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), body) {
+	if w = req("GET", fmt.Sprintf("%s/%d/body?side=response&download=1&redact=false", base, first), ""); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), body) {
 		t.Fatal("download after original removal failed")
 	}
 	// IDs belong to the requested finding; cross-finding detail cannot be read.

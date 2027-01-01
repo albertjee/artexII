@@ -10,6 +10,7 @@ import { headersFromReqHead, requestFromEvidence } from "@/components/repeater/r
 import { seedFromEvidence } from "@/components/repeater/repeater-store";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
@@ -52,12 +53,14 @@ export function TrafficEvidenceViewer({
   const [detail, setDetail] = React.useState<FindingTrafficDetail | null>(null);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [includeSecrets, setIncludeSecrets] = React.useState(false);
   const router = useRouter();
   React.useEffect(() => {
     if (!bindingId) return;
     let active = true;
     setDetail(null);
     setError("");
+    setIncludeSecrets(false);
     api
       .findingTrafficDetail(findingId, bindingId, contextTask)
       .then((d) => {
@@ -147,6 +150,17 @@ export function TrafficEvidenceViewer({
           </Alert>
         ) : detail ? (
           <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              <Checkbox
+                id="evidence-raw"
+                checked={includeSecrets}
+                onCheckedChange={(v) => setIncludeSecrets(v === true)}
+              />
+              <label htmlFor="evidence-raw" className="text-sm">
+                {ui("findingExport.raw")}
+              </label>
+              {includeSecrets ? <p className="text-destructive text-xs">{ui("download.rawWarning")}</p> : null}
+            </div>
             {(["request", "response"] as const).map((side) => (
               <div key={side} className="flex min-w-0 flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -165,7 +179,7 @@ export function TrafficEvidenceViewer({
                     size="sm"
                     onClick={() =>
                       void api
-                        .downloadFindingTrafficBody(findingId, detail.binding.id, side, contextTask)
+                        .downloadFindingTrafficBody(findingId, detail.binding.id, side, contextTask, includeSecrets)
                         .catch((e: Error) => toast.error(e.message))
                     }
                   >

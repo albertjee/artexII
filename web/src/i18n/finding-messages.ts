@@ -21,4 +21,5 @@ export const findingMessages = {
   "findingExport.redactedHint":
     "Cookies, authorization headers, API keys and passwords are removed, and screenshots are omitted. Review the content before sharing.",
   "findingExport.rawWarning": "The download will contain unredacted credentials and screenshots. Do not share it.",
+  "download.rawWarning": "Unredacted credentials will be included. Do not share them.",
 } as const;

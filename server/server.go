@@ -4716,6 +4716,10 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings,
 	})
+	// Credentials are removed unless redact is exactly "false".
+	if r.URL.Query().Get("redact") != "false" {
+		md = newExportRedactor(r.Context(), nil).note(md)
+	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))

@@ -339,10 +339,19 @@ func (r *exportRedactor) scrubAt(s string, depth int) string {
 	s = replaceValues(s, inlineCookieRE, r.inlineCookie)
 	s = replaceValues(s, curlCookieRE, r.curlCookie)
 	s = replaceValues(s, inlineAuthRE, r.inlineAuth)
-	s = replaceValues(s, flagPasswordRE, r.namedPassword)
-	s = replaceValues(s, envPasswordRE, r.namedPassword)
-	s = r.commandPasswords(s)
-	s = replaceValues(s, yamlNameRE, r.yamlValue)
+	// These are skipped where they cannot match: each is another pass over s.
+	if strings.Contains(s, "--") {
+		s = replaceValues(s, flagPasswordRE, r.namedPassword)
+	}
+	if strings.Contains(s, "_P") {
+		s = replaceValues(s, envPasswordRE, r.namedPassword)
+	}
+	if strings.Contains(s, "-p") {
+		s = r.commandPasswords(s)
+	}
+	if strings.Contains(s, "value:") {
+		s = replaceValues(s, yamlNameRE, r.yamlValue)
+	}
 	if strings.Contains(s, "|") {
 		s = r.tables(s)
 	}
@@ -949,7 +958,6 @@ func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapsh
 	if side == "response" {
 		head = snapshot.RespHead
 	}
-	encoding := contentEncoding(head)
 	f, _, err := store.OpenBody(snapshot, side)
 	var raw []byte
 	if err == nil {
@@ -960,6 +968,12 @@ func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapsh
 		log.Printf("[export] %s body of snapshot %s left out: %v", side, snapshot.ID, err)
 		return nil, unreadableBody
 	}
+	return redactableBody(raw, contentEncoding(head))
+}
+
+// redactableBody decodes a captured body and reports why it cannot be included
+// in a redacted export, if it cannot.
+func redactableBody(raw []byte, encoding string) (data []byte, omitted string) {
 	data = raw
 	if encoding != "" {
 		decoded, err := decodeBody(raw, encoding)

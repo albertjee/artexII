@@ -1,4 +1,4 @@
-Rev 1.21 | 2027-01-01
+Rev 1.22 | 2027-01-01
 
 # Changelog
 
@@ -24,7 +24,10 @@ All notable changes to this project are documented in this file. The format is b
 - **Reviewing a command no longer expands braces.** `{1..1000000000}` could use up the server's memory before any verdict.
 - **The login limit also holds for requests sent together,** because checking and counting are now one step.
 - **`race_http` and `verify_graphql` check asset rules on every redirect,** and approval records show their credentials masked. `race_http` refuses to run under a noise profile, which would send the requests one after another and hide a race.
-- **Traffic IDs are plain data in PoC bundles.** One from an imported archive could add a line to `reproduce.sh` or choose a path in the ZIP. A bundle's verification status is now judged each time instead of staying `verified`.
+- **Traffic IDs are plain data in PoC bundles.** One from an imported archive could add a line to `reproduce.sh` or choose a path in the ZIP.
+- **PoC bundles are built from the saved evidence,** not the traffic log, so they stay complete after a log entry is deleted. A body that is damaged, missing or too large is replaced by the reason.
+- **Downloading a PoC bundle no longer changes the finding.** The verification status is worked out from the saved evidence whenever a finding or its bundle is opened, and is not stored. Finding lists and JSON exports therefore leave `verification_status` out.
+- **The setup page asks for the setup token** when `ARTEX_SETUP_TOKEN` is set. Before, first-run setup with a token worked only through the API.
 - **Exact asset rules also match a trailing dot and the IPv6 form of an IPv4 address.**
 - **The new built-in `.int` and `.mil` rules match the end of a name,** with or without a country code, so they do not block `db.internal` or `www.milan.it`. All other domain rules still match anywhere in a name.
 - **The new host-protection rules apply to command tools only,** and no longer deny a `/proc/self/environ` file inclusion test in the query of a URL.

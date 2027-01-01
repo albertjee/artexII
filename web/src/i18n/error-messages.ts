@@ -16,6 +16,7 @@ export const errorMessages = {
   "error.token_expired": "Your sign-in token is invalid or expired",
   "error.data_unavailable": "The data source is temporarily unavailable. Try again later.",
   "error.password_already_set": "A password has already been set",
+  "error.setup_token_invalid": "The setup token is missing or incorrect",
   "error.password_required": "Password is required",
   "error.password_too_short": "Password must contain at least {{min}} characters",
   "error.password_too_long": "Password must not exceed {{max}} bytes",

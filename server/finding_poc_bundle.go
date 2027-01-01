@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,6 +32,9 @@ type PoCBundleExchange struct {
 	Response    string `json:"response"`
 	SHA256      string `json:"sha256"`
 	CurlCommand string `json:"curl_command,omitempty"`
+	// proof is the readable text the finding is judged on; empty means the
+	// request and response above.
+	proof string
 }
 
 // PoCBundle is a self-contained, integrity-hashed proof package for one finding.
@@ -171,7 +175,10 @@ func shellSingleQuote(s string) string {
 func buildPoCBundle(f *db.DBFinding, exchanges []PoCBundleExchange, red *exportRedactor) (PoCBundle, error) {
 	bodies := make([]string, 0, len(exchanges))
 	for _, ex := range exchanges {
-		bodies = append(bodies, ex.Request+"\n\n"+ex.Response)
+		if ex.proof == "" {
+			ex.proof = ex.Request + "\n\n" + ex.Response
+		}
+		bodies = append(bodies, ex.proof)
 	}
 	vStatus, vNote := EvaluateFindingVerification(f.Evidence, bodies)
 	if red != nil {
@@ -268,6 +275,78 @@ func (r *exportRedactor) pocBundle(f *db.DBFinding, exchanges []PoCBundleExchang
 	return r.findings([]*db.DBFinding{f})[0], out, nil
 }
 
+// savedExchanges builds the exchanges of a finding from its saved evidence. The
+// traffic log is not used: its entries can be deleted or cut short. With raw, the
+// bodies keep the captured bytes; otherwise they are decoded. A body that cannot
+// be included is replaced by the reason.
+func (s *Server) savedExchanges(ctx context.Context, bindings []db.FindingTrafficBinding, raw bool) ([]PoCBundleExchange, error) {
+	store, total := s.evidenceStore(), 0
+	side := func(snapshot db.TrafficEvidenceSnapshot, name string) (message, proof string) {
+		head, length := snapshot.ReqHead, snapshot.ReqLen
+		if name == "response" {
+			head, length = snapshot.RespHead, snapshot.RespLen
+		}
+		head = strings.TrimRight(head, "\r\n") + "\n\n"
+		if length == 0 {
+			return head, head
+		}
+		stored, omitted := readStoredBody(store, snapshot, name)
+		var text []byte
+		if omitted == "" {
+			text, omitted = redactableBody(stored, contentEncoding(head))
+		}
+		if total += len(stored) + len(text); total > maxHARRedactedBytes {
+			text, omitted = nil, harLimitReached
+		}
+		proof = head + string(text)
+		switch {
+		case raw && omitted != harLimitReached && len(stored) > 0 && len(stored) <= maxRedactBodyBytes:
+			return head + string(stored), proof
+		case omitted != "":
+			return head + "[body omitted from export: " + omitted + "]", proof
+		}
+		return proof, proof
+	}
+	out := make([]PoCBundleExchange, 0, len(bindings))
+	for _, b := range bindings {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ex := PoCBundleExchange{
+			TrafficID: b.Snapshot.SourceTrafficID,
+			Role:      b.Role,
+			Method:    b.Snapshot.Method,
+			URL:       b.Snapshot.URL,
+			Status:    b.Snapshot.Status,
+		}
+		var reqProof, respProof string
+		ex.Request, reqProof = side(b.Snapshot, "request")
+		ex.Response, respProof = side(b.Snapshot, "response")
+		ex.proof = reqProof + "\n\n" + respProof
+		out = append(out, ex)
+	}
+	return out, nil
+}
+
+// findingVerification judges a finding on its saved evidence. The result is not
+// stored, so it always fits the current evidence.
+func (s *Server) findingVerification(ctx context.Context, f *db.DBFinding) (string, error) {
+	ft, err := s.m.pg.GetFindingTraffic(ctx, f.ID)
+	if err != nil {
+		return "", err
+	}
+	exchanges, err := s.savedExchanges(ctx, ft.Bindings, false)
+	if err != nil {
+		return "", err
+	}
+	bodies := make([]string, 0, len(exchanges))
+	for _, ex := range exchanges {
+		bodies = append(bodies, ex.proof)
+	}
+	status, _ := EvaluateFindingVerification(f.Evidence, bodies)
+	return status, nil
+}
+
 // GET /api/exploration/findings/{id}/poc-bundle — exports a proof-carrying PoC
 // bundle as JSON (default) or a ZIP archive (?format=zip) containing
 // bundle.json, exchanges/*.http, reproduce.sh, and MANIFEST.sha256. Credentials
@@ -297,32 +376,18 @@ func (s *Server) findingPoCBundle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	tr := s.m.Traffic()
-	exchanges := make([]PoCBundleExchange, 0, len(ft.Bindings))
-	for _, b := range ft.Bindings {
-		ex := PoCBundleExchange{
-			TrafficID: b.Snapshot.SourceTrafficID,
-			Role:      b.Role,
-			Method:    b.Snapshot.Method,
-			URL:       b.Snapshot.URL,
-			Status:    b.Snapshot.Status,
-			Request:   b.Snapshot.ReqHead,
-			Response:  b.Snapshot.RespHead,
-		}
-		if tr != nil && b.Snapshot.SourceTrafficID != "" {
-			if req, resp, gerr := tr.Get(b.Snapshot.SourceTrafficID); gerr == nil {
-				ex.Request = req
-				ex.Response = resp
-			}
-		}
-		exchanges = append(exchanges, ex)
+	wantRaw := r.URL.Query().Get("redact") == "false"
+	exchanges, err := s.savedExchanges(r.Context(), ft.Bindings, wantRaw)
+	if err != nil {
+		evidenceError(w, err)
+		return
 	}
 
 	var red *exportRedactor
 	kind := "raw"
-	if r.URL.Query().Get("redact") != "false" {
+	if !wantRaw {
 		red, kind = newExportRedactor(r.Context(), s.evidenceStore()), "redacted"
-		// The stored bodies are complete; the exchange text may be cut short.
+		// Secrets are also looked for in the bodies that are left out.
 		withEvidence := *f
 		withEvidence.TrafficBindings = ft.Bindings
 		f = &withEvidence
@@ -331,10 +396,6 @@ func (s *Server) findingPoCBundle(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		evidenceError(w, err)
 		return
-	}
-	// Persist freshly evaluated verification status when it improves clarity.
-	if bundle.VerificationStatus != "" && bundle.VerificationStatus != f.VerificationStatus {
-		_, _ = pg.SetFindingVerificationStatus(id, bundle.VerificationStatus)
 	}
 
 	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "zip") {

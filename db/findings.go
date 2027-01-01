@@ -781,16 +781,6 @@ func (d *DB) SetFindingCVSS(id int64, vector string, score *float64) (int64, err
 	return res.RowsAffected()
 }
 
-// SetFindingVerificationStatus persists a finding's proof verification status
-// ("verified", "partial", or "unverified").
-func (d *DB) SetFindingVerificationStatus(id int64, status string) (int64, error) {
-	res, err := d.Exec(`UPDATE findings SET verification_status=$2 WHERE id=$1`, id, status)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
 // ResolveFindingReportConversation backfills links for reports generated before
 // report_conversation_id was persisted.
 func (d *DB) ResolveFindingReportConversation(findingID int64) (*int64, error) {

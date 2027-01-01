@@ -299,7 +299,10 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	} else if cookie, err := r.Cookie(adminCookie); err == nil && cookie.Value == extractToken(r) {
 		adminCookieResponse(w, r, cookie.Value)
 	}
-	writeJSON(w, 200, map[string]any{"initialized": hash != "", "authenticated": authenticated})
+	writeJSON(w, 200, map[string]any{
+		"initialized": hash != "", "authenticated": authenticated,
+		"setup_token_required": hash == "" && s.setupToken != "",
+	})
 }
 
 // POST /api/auth/init — sets the password for the first time; rejected if already set.

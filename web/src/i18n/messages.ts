@@ -103,6 +103,8 @@ export const messages = {
   "auth.minPlaceholder": "At least 8 characters",
   "auth.confirmPassword": "Confirm password",
   "auth.reenterPassword": "Enter your password again",
+  "auth.setupToken": "Setup token",
+  "auth.setupTokenPlaceholder": "The value of ARTEX_SETUP_TOKEN",
   "auth.saving": "Saving…",
   "auth.setupAndLogin": "Set password and sign in",
   "mention.finding": "Finding",

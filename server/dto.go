@@ -370,7 +370,7 @@ type FindingDTO struct {
 	CWEID                string   `json:"cwe_id,omitempty"`              // canonical CWE identifier (e.g. CWE-89)
 	CVSSVector           string   `json:"cvss_vector,omitempty"`         // canonical CVSS v3.1 base vector
 	CVSSScore            *float64 `json:"cvss_score,omitempty"`          // deterministic CVSS v3.1 base score
-	VerificationStatus   string   `json:"verification_status,omitempty"` // verified | partial | unverified
+	VerificationStatus   string   `json:"verification_status,omitempty"` // verified | partial | unverified; single finding only, see findingVerification
 	Report               string   `json:"report,omitempty"`              // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 	ReportConversationID *int64 `json:"report_conversation_id,omitempty"`
 
@@ -515,7 +515,6 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		CWEID:                f.CWEID,
 		CVSSVector:           f.CVSSVector,
 		CVSSScore:            f.CVSSScore,
-		VerificationStatus:   f.VerificationStatus,
 		Report:               f.Report,
 		ReportConversationID: f.ReportConversationID,
 		TS:                   rfc3339(f.CreatedAt),

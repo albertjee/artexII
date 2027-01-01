@@ -2463,6 +2463,10 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 		dto.SourceTaskID = sourceTaskID
 		dto.Inherited = inherited
 	}
+	if dto.VerificationStatus, err = s.findingVerification(r.Context(), f); err != nil {
+		evidenceError(w, err)
+		return
+	}
 	writeJSON(w, 200, dto)
 }
 
@@ -2896,6 +2900,10 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	if cid > 0 {
 		dto.CaseID = i64s(cid)
+	}
+	if dto.VerificationStatus, err = s.findingVerification(r.Context(), f); err != nil {
+		evidenceError(w, err)
+		return
 	}
 	writeJSON(w, 200, dto)
 }

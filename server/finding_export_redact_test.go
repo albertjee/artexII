@@ -196,7 +196,8 @@ func growth(unit string, run func(string)) (small, large time.Duration) {
 // quadratic. Comparing the two keeps a busy machine from failing the test.
 func TestExportRedactorIsLinear(t *testing.T) {
 	for _, unit := range []string{`\r\ncookie:\r\n`, `\ncookie:`, `"cookie:`, "token=[REDACTED", "| password ", `-b "a=`,
-		`{"name":"password",`, "%3D%22", "mysql ", "--password ", "hydra -p ", "name: pwd\nvalue:", "Authorization: ", "<add key=", "token:;", "authorization:[REDACTED", "authorization=x12345678&"} {
+		`{"name":"password",`, "%3D%22", "mysql ", "--password ", "hydra -p ", "name: pwd\nvalue:", "Authorization: ", "<add key=", "token:;", "authorization:[REDACTED", "authorization=x12345678&",
+		"nxc -p ", "nxc -p a ", "certipy -password ", "hydra ssh -p 22 a@", "value: a\n# \n", "value: a\nname: pwd\n", "name: pwd\n#\n", "{name: pwd, value: ", "Set-Cookie: a="} {
 		small, large := growth(unit, func(in string) { newExportRedactor(t.Context(), nil).text(in) })
 		if large > 9*small {
 			t.Errorf("%q: 64 KiB took %s, 256 KiB took %s", unit, small, large)

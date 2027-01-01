@@ -331,13 +331,14 @@ const maxDecodeDepth = 3
 func (r *exportRedactor) scrub(s string) string { return r.scrubAt(s, 0) }
 
 func (r *exportRedactor) scrubAt(s string, depth int) string {
-	if depth < maxDecodeDepth && strings.Contains(s, "%") {
-		s = encodedRE.ReplaceAllStringFunc(s, func(v string) string { return r.encodedValue(v, depth) })
-	}
 	s = privateKeyRE.ReplaceAllStringFunc(s, r.hide)
 	s = replaceValues(s, headerNameRE, r.headerValue)
 	s = replaceValues(s, inlineCookieRE, r.inlineCookie)
 	s = replaceValues(s, curlCookieRE, r.curlCookie)
+	// After the cookie rules: what a cookie value decodes to is the target's choice.
+	if depth < maxDecodeDepth && strings.Contains(s, "%") {
+		s = encodedRE.ReplaceAllStringFunc(s, func(v string) string { return r.encodedValue(v, depth) })
+	}
 	s = replaceValues(s, inlineAuthRE, r.inlineAuth)
 	// These are skipped where they cannot match: each is another pass over s.
 	if strings.Contains(s, "--") {
@@ -351,6 +352,8 @@ func (r *exportRedactor) scrubAt(s string, depth int) string {
 	}
 	if strings.Contains(s, "value:") {
 		s = replaceValues(s, yamlNameRE, r.yamlValue)
+		s = replaceGroup(s, yamlValueFirstRE, 2, r.yamlValueFirst)
+		s = objectRE.ReplaceAllStringFunc(s, r.flowMapping)
 	}
 	if strings.Contains(s, "|") {
 		s = r.tables(s)

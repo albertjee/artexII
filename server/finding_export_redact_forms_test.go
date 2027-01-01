@@ -29,8 +29,8 @@ func TestExportRedactorCommandPasswords(t *testing.T) {
 		{"sshpass -pprobeSsh11 scp KEEP", "probeSsh11", "KEEP"},
 		{"hydra -l admin -p probeHydra12 ssh://KEEP", "probeHydra12", "ssh://KEEP"},
 		{"nxc smb 10.0.0.5 -u admin -p 'probeNxc13!' --shares KEEP", "probeNxc13!", "--shares KEEP"},
-		{"netexec winrm host -u a -p probeNxc14 KEEP", "probeNxc14", "KEEP"},
-		{"crackmapexec smb host -u a -p password KEEP", "-p password", "KEEP"},
+		{"netexec winrm host -u a -p probeNxc14 -x KEEP", "probeNxc14", "-x KEEP"},
+		{"crackmapexec smb host -u a -p password -x KEEP", "-p password", "-x KEEP"},
 		{"tool --password CorrectHorse 10.0.0.5", "CorrectHorse", "10.0.0.5"},
 		{"tool --password letmein appdb", "letmein", "appdb"},
 		{"DB_PASSWORD CorrectHorse appdb", "CorrectHorse", "appdb"},
@@ -42,13 +42,33 @@ func TestExportRedactorCommandPasswords(t *testing.T) {
 		{"smbmap -H host -u a -p probeSmbmap21 KEEP", "probeSmbmap21", "KEEP"},
 		{"certipy find -u a@d -p probeCertipy22 KEEP", "probeCertipy22", "KEEP"},
 		{"bloodhound-python -d KEEP -u a -p probeBlood23", "probeBlood23", "KEEP"},
-		{"cme smb host -u a -p probeCme24 KEEP", "probeCme24", "KEEP"},
+		{"cme smb host -u a -p probeCme24 -x KEEP", "probeCme24", "-x KEEP"},
 		{"name: DB_PASSWORD\nvalue: \"pa #ss99tail\" # KEEP", "ss99tail", "# KEEP"},
 		{"- name: DB_PASSWORD\n  value: |-\n    probeBlock25\n\n    probeBlock26\n- name: KEEP", "probeBlock2", "- name: KEEP"},
 		{"- name: DB_PASSWORD\n  value: >\n    probeFold27\n  other: KEEP", "probeFold27", "other: KEEP"},
 		{"- name: DB_PASSWORD\n  value: probeYaml15\n- name: KEEP", "probeYaml15", "- name: KEEP"},
 		{"env:\r\n  - name: \"API_TOKEN\"\r\n    value: \"probe yaml 16\"\r\nKEEP", "probe yaml 16", "KEEP"},
 		{"name: client-secret\nvalue: probe,Yaml 17 end\nKEEP", "Yaml 17 end", "KEEP"},
+		// ssh, scp and docker as a module or an argument, not as another program.
+		{"nxc ssh 10.0.0.5 -u root -p Zq9secret!x", "Zq9secret!x", "nxc ssh 10.0.0.5 -u root -p"},
+		{"netexec ssh h -u root -p probeNx30 -x KEEP", "probeNx30", "-x KEEP"},
+		{"crackmapexec ssh h -u root -p probeNx31 -x KEEP", "probeNx31", "-x KEEP"},
+		{"medusa -h KEEP -M ssh -u root -p probeMed32", "probeMed32", "KEEP"},
+		{"hydra -t 4 KEEP ssh -l root -p probeHyd33", "probeHyd33", "KEEP ssh -l root"},
+		{"hydra -l docker -p probeHyd34 KEEP", "probeHyd34", "KEEP"},
+		{"certipy find -u a@b -password probeCert35 KEEP", "probeCert35", "-password [REDACTED] KEEP"},
+		{"certipy auth -pfx f.pfx -p probeCert36 KEEP", "probeCert36", "-pfx f.pfx -p [REDACTED] KEEP"},
+		{"nxc smb h -u a -p one two 'three x' --shares", "two", "--shares"},
+		{"nxc smb h -u a -p one two 'three x' --shares", "three x", "--shares"},
+		{"nxc smb h -u a -p probeA37 probeB38 2>out.txt KEEP", "probeB38", "2>out.txt KEEP"},
+		{"nxc smb h -u a -p one Summer.2024 three --shares", "Summer.2024", "--shares"},
+		{"nxc smb h -u a -p one Summer.2024 three --shares", "three", "--shares"},
+		{"mysql -u docker -pprobeDock45 KEEP", "probeDock45", "KEEP"},
+		{"{name: DB_PASSWORD, value: probeFlow39}", "probeFlow39", "name: DB_PASSWORD"},
+		{"env: [{value: 'probe flow 40', name: API_TOKEN}]", "probe flow 40", "name: API_TOKEN"},
+		{"- name: DB_PASSWORD\n\n  # rotated\n  value: probeGap41\nKEEP", "probeGap41", "KEEP"},
+		{"- value: probeFirst42\n  name: DB_PASSWORD\nKEEP", "probeFirst42", "name: DB_PASSWORD"},
+		{"value: \"probe first 43\"\n# why\nname: client_secret", "probe first 43", "name: client_secret"},
 	} {
 		if got := redactText(t, c.in); strings.Contains(got, c.secret) || !strings.Contains(got, c.keep) {
 			t.Errorf("%q: got %q", c.in, got)
@@ -88,10 +108,28 @@ func TestExportRedactorKeepsOtherFlags(t *testing.T) {
 		"tool --password \"${DB_PASSWORD}\" --user app",
 		"- name: LOG_LEVEL\n  value: debug",
 		"- name: DB_PASSWORD\n  valueFrom:\n    fieldRef: app",
+		"- name: USER\n  value: probeUser\n- name: DB_PASSWORD\n  valueFrom:\n    fieldRef: app",
+		"{name: LOG_LEVEL, value: debug}",
+		"hydra -L u.txt -P p.txt h; ssh -p 22 root@host",
+		"nxc smb h ; nmap -p 445 h",
+		"nxc smb h then nmap -p 445 h",
+		"hydra found it, so ssh -p 2222 root@host works",
+		"hydra showed we can ssh -p 2222 root@host",
+		// A target after the password list is not one of the passwords.
+		"nxc smb -u a -p $PW 10.0.0.5",
+		"nxc ssh h failed, so ssh -p 2222 10.0.0.5",
 	} {
 		if got := redactText(t, in); got != in {
 			t.Errorf("%q: got %q", in, got)
 		}
+	}
+}
+
+func TestExportRedactorPasswordListStopsAtTarget(t *testing.T) {
+	got := redactText(t, "nxc smb -u a -p probeList44 10.0.0.5 dc01.corp.test\nKEEP 10.0.0.5 dc01.corp.test")
+	// The name is hidden in the list, as nxc would read it, and nowhere else.
+	if strings.Contains(got, "probeList44") || strings.Count(got, "10.0.0.5") != 2 || !strings.HasSuffix(got, "\nKEEP 10.0.0.5 dc01.corp.test") {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -100,6 +138,35 @@ func TestExportRedactorCookieEchoKeepsPasswordHidden(t *testing.T) {
 	got := redactText(t, "password=CorrectHorse&x=1\nSet-Cookie: last=CorrectHorse\nwelcome CorrectHorse KEEP")
 	if strings.Contains(got, "CorrectHorse") || !strings.Contains(got, "KEEP") {
 		t.Errorf("got %q", got)
+	}
+}
+
+// Only a value that looks generated is removed away from its cookie.
+func TestExportRedactorCookieTextStaysElsewhere(t *testing.T) {
+	for _, value := range []string{"**Critical**", "log4shell", "/api/v1/users", "%2Fapi%2Fv1%2Fusers", "CVE-2021-44228", "getElementById", "(Administrator)",
+		"getElementsByTagName", "ClassPathXmlApplicationContext", "log4j2.formatMsgNoLookups"} {
+		prose := "KEEP " + strings.ReplaceAll(value, "%2F", "/") + " affects the host"
+		in := "Set-Cookie: a=" + value + "\n\n" + prose
+		if got := redactText(t, in); !strings.Contains(got, prose) || !strings.Contains(got, "a=[REDACTED]") {
+			t.Errorf("%q: got %q", value, got)
+		}
+	}
+}
+
+// A value is removed elsewhere only in the forms that look generated themselves.
+func TestExportRedactorCookieDecodedTextStaysElsewhere(t *testing.T) {
+	for value, text := range map[string]string{
+		"Apache+Log4j2":                              "Apache Log4j2",
+		`\u0076\u0075\u006c\u006e\u0065rability`:     "vulnerability",
+		"token%3Dvulnerability":                      "vulnerability",
+		"%7B%22password%22%3A%22vulnerability%22%7D": "vulnerability",
+	} {
+		for _, head := range []string{"Set-Cookie: a=" + value, "Cookie: a=" + value, "curl -b 'a=" + value + "' http://h/"} {
+			prose := "KEEP " + text + " affects the host"
+			if got := redactText(t, head+"\n\n"+prose); !strings.Contains(got, prose) || !strings.Contains(got, "[REDACTED]") {
+				t.Errorf("%q: got %q", head, got)
+			}
+		}
 	}
 }
 
@@ -126,7 +193,7 @@ func TestExportRedactorCookieWordsStayElsewhere(t *testing.T) {
 			}
 		}
 	}
-	for _, value := range []string{"setCk%2Fsecret9", "ckSecret+one/abc=", "xKjQpLmNzRt", "550e8400-e29b-41d4-a716-446655440000"} {
+	for _, value := range []string{"setCk7Qz%2Fsecret9Xa", "ckSecret+one/abc=", "xKj7QpLm2NzRt", "550e8400-e29b-41d4-a716-446655440000"} {
 		got := redactText(t, "Set-Cookie: sid="+value+"\nreplayed "+value+" KEEP")
 		if strings.Contains(got, value) || !strings.Contains(got, "KEEP") {
 			t.Errorf("token %q: got %q", value, got)

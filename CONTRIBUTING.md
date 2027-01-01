@@ -1,3 +1,5 @@
+Rev 1.0 | 2026-12-31
+
 # Contributing to FailSafe ARTEX
 
 Thank you for contributing to FailSafe ARTEX. We welcome bug fixes, performance improvements, tests, and documentation updates that make ARTEX faster, safer to operate, and more effective for authorized security testing.
@@ -36,8 +38,13 @@ npm run build:static
 ### Local verification without Docker (Windows)
 
 ```powershell
-.\verify-local.ps1 -AdminDsn "postgres://user:pass@127.0.0.1:5432/postgres?sslmode=disable"
+.\verify-local.ps1 -AdminDsn "postgres://artex_test@127.0.0.1:5432/postgres?sslmode=disable"
 ```
+
+`-AdminDsn` (or `ARTEX_TEST_ADMIN_DSN`) is required: tests use their own role, not the one in `config.json`.
+Create it once with `.\setup-db-roles.ps1` (see the README) and keep its password in
+`%APPDATA%\postgresql\pgpass.conf` (use `*` as the database). For a plain `go test`, point `ARTEX_PG_DSN` at a disposable database
+that this role created.
 
 Or with `make`: `make verify-local ARTEX_TEST_ADMIN_DSN=... PGBIN=...`. It runs `go vet`, `internal/englishguard`, and `ci/go-tests-isolated.py` with one fresh database per Go test; `PGBIN` points at a directory containing `psql` (for portable PostgreSQL). Unix-only tests are skipped on Windows.
 

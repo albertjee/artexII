@@ -465,23 +465,26 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	if method == "" {
 		method = "GET"
 	}
-	rawURL := renderTemplate(spec.URL, params, identity)
-	if strings.TrimSpace(rawURL) == "" {
+	filled, err := toolguard.RenderHTTP(toolguard.HTTPRequest{URL: spec.URL, Body: spec.Body, Headers: spec.Headers}, params)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if strings.TrimSpace(filled.URL) == "" {
 		return actool.Errorf("http url is empty"), nil
 	}
 	var bodyReader io.Reader
 	if spec.Body != "" {
-		bodyReader = strings.NewReader(renderTemplate(spec.Body, params, identity))
+		bodyReader = strings.NewReader(filled.Body)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
-	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
+	req, err := http.NewRequestWithContext(runCtx, method, filled.URL, bodyReader)
 	if err != nil {
 		return actool.Errorf(maskSecrets(err.Error())), nil
 	}
 	httpidentity.Apply(req)
-	for k, v := range spec.Headers {
-		req.Header.Set(k, renderTemplate(v, params, identity))
+	for k, v := range filled.Headers {
+		req.Header.Set(k, v)
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
 	if tr := s.httpProxyTransport(spec); tr != nil {
@@ -542,21 +545,6 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 }
 
 // ---------- helpers ----------
-
-func identity(s string) string { return s }
-
-// renderTemplate replaces {name} placeholders with each param's rendered value.
-// Command tools go through toolguard.RenderCommand instead.
-func renderTemplate(tmpl string, params map[string]any, quote func(string) string) string {
-	values := make(map[string]string, len(params))
-	for k, v := range params {
-		values[k] = quote(valToStr(v))
-	}
-	return toolguard.ExpandPlaceholders(tmpl, values)
-}
-
-// valToStr renders a param value: scalars as-is, arrays/objects as compact JSON.
-func valToStr(v any) string { return toolguard.ParamText(v) }
 
 // scalarStr returns (string, true) for scalar values, ("", false) for arrays/objects.
 func scalarStr(v any) (string, bool) {

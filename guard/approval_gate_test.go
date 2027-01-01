@@ -29,7 +29,8 @@ func gateDB(t *testing.T) *db.DB {
 	if err != nil {
 		t.Fatal("ARTEX_PG_DSN is not a URL")
 	}
-	name := "gate_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	// Prefixed with the DSN's database name, so the throwaway ones can be told apart.
+	name := strings.TrimPrefix(u.Path, "/") + "_gate_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	u.Path = "/" + name
 	d, err := db.Open(u.String())
 	if err != nil {
@@ -43,7 +44,7 @@ func gateDB(t *testing.T) *db.DB {
 			defer admin.Close()
 			// FORCE is refused while an autovacuum worker is in the new database.
 			for attempt := 0; attempt < 20; attempt++ {
-				if _, err = admin.Exec("DROP DATABASE " + name + " WITH (FORCE)"); err == nil {
+				if _, err = admin.Exec(`DROP DATABASE "` + name + `" WITH (FORCE)`); err == nil {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)
@@ -300,8 +301,8 @@ func TestSavedScopeIsRespected(t *testing.T) {
 		{`["Bash"]`, "gate_http", true}, // no saved list ungates a custom tool
 		{`["Bash"]`, "Write", false},
 		{`["gate_http"]`, "gate_http", true},
-		{`[]`, "Bash", false},
-		{`[]`, "Monitor", false},
+		{`[]`, "Bash", true}, // a command tool cannot be unticked
+		{`[]`, "Monitor", true},
 		{`[]`, "mcp__srv__run", true}, // the UI cannot list MCP tools
 		{`[]`, "gate_http", true},
 	} {
@@ -643,7 +644,7 @@ func TestCommandReviewLeavesOutRequestFields(t *testing.T) {
 	addExecTool(t, d, "gate_extra", "command",
 		`{"command":"echo hi","proxy":"http://u:CONFIGURED@p","headers":{"Authorization":"CONFIGURED"}}`, `{}`)
 	_, ic := newGate(t, d, nil)
-	reviewed, err := ic.ReviewArguments("gate_extra", []byte(`{}`))
+	_, reviewed, err := ic.ReviewArguments("gate_extra", []byte(`{}`))
 	if err != nil || strings.Contains(string(reviewed), "CONFIGURED") {
 		t.Fatalf("review %s, %v", reviewed, err)
 	}

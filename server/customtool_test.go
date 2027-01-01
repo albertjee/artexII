@@ -35,14 +35,6 @@ func TestRenderTemplateCommand(t *testing.T) {
 	}
 }
 
-func TestRenderTemplateHTTP(t *testing.T) {
-	// http: identity (no shell quoting) — raw substitution into url/body.
-	got := renderTemplate("https://x/submit?flag={flag}", map[string]any{"flag": "CTF{abc}"}, identity)
-	if got != "https://x/submit?flag=CTF{abc}" {
-		t.Fatalf("http render: %q", got)
-	}
-}
-
 func TestScalarStr(t *testing.T) {
 	cases := []struct {
 		v    any

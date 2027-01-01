@@ -155,6 +155,40 @@ func TestWindowsDataLeaseFailedStopLeavesNothing(t *testing.T) {
 	})
 }
 
+// A stop that is killed while it waits (Ctrl+C, closed window) must not cancel a
+// later relaunch.
+func TestWindowsDataLeaseKilledStopLeavesNothing(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "data")
+	lease, err := acquireDataLease(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.close()
+	requested := lease.stopRequests(t.Context())
+	stopper := exec.Command(os.Args[0], "-test.run=^TestWindowsDataLeaseFixture$")
+	stopper.Env = append(os.Environ(), leaseFixtureRole+"=stopper", leaseFixtureDir+"="+root)
+	if err := stopper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stopper.Process.Kill() }()
+	select {
+	case <-requested:
+	case <-time.After(20 * time.Second):
+		t.Fatal("owner did not receive the stop request")
+	}
+	if stopped, err := launcherStopped(dir, true); err != nil || !stopped {
+		t.Fatalf("relaunch ignored a stop that is still waiting: %t (%v)", stopped, err)
+	}
+	if err := stopper.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = stopper.Wait()
+	if stopped, err := launcherStopped(dir, true); err != nil || stopped {
+		t.Fatalf("an abandoned stop still blocks a relaunch: %t (%v)", stopped, err)
+	}
+}
+
 func TestWindowsDataLeaseStopDuringRestartGap(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "restart")
 	first, err := acquireDataLease(dir)

@@ -189,6 +189,13 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 	if len(filled) == 0 {
 		return out.String(), nil
 	}
+	name, program, ok := valueAsCode(template, params, windows)
+	if !ok {
+		return "", refusef("the command template has a quote that does not end, so its parameters cannot be checked")
+	}
+	if name != "" {
+		return "", refusef("parameter %q would be part of the code that %s runs: pass it as a separate argument that the code reads (such as sys.argv), or use a script tool", name, program)
+	}
 	values := make([]string, len(filled))
 	for i, name := range filled {
 		values[i] = ParamText(params[name])

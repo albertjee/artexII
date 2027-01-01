@@ -49,25 +49,25 @@ type harCreator struct {
 }
 
 type harEntry struct {
-	ArtexExchangeID string       `json:"_artexExchangeId,omitempty"`
-	StartedDateTime string       `json:"startedDateTime"`
-	Time            float64      `json:"time"`
-	Request         harRequest   `json:"request"`
-	Response        harResponse  `json:"response"`
-	Cache           struct{}     `json:"cache"`
-	Timings         harTimings   `json:"timings"`
+	ArtexExchangeID string      `json:"_artexExchangeId,omitempty"`
+	StartedDateTime string      `json:"startedDateTime"`
+	Time            float64     `json:"time"`
+	Request         harRequest  `json:"request"`
+	Response        harResponse `json:"response"`
+	Cache           struct{}    `json:"cache"`
+	Timings         harTimings  `json:"timings"`
 }
 
 type harRequest struct {
-	Method      string        `json:"method"`
-	URL         string        `json:"url"`
-	HTTPVersion string        `json:"httpVersion"`
-	Cookies     []harNameVal  `json:"cookies"`
-	Headers     []harNameVal  `json:"headers"`
-	QueryString []harNameVal  `json:"queryString"`
-	PostData    *harPostData  `json:"postData,omitempty"`
-	HeadersSize int           `json:"headersSize"`
-	BodySize    int           `json:"bodySize"`
+	Method      string       `json:"method"`
+	URL         string       `json:"url"`
+	HTTPVersion string       `json:"httpVersion"`
+	Cookies     []harNameVal `json:"cookies"`
+	Headers     []harNameVal `json:"headers"`
+	QueryString []harNameVal `json:"queryString"`
+	PostData    *harPostData `json:"postData,omitempty"`
+	HeadersSize int          `json:"headersSize"`
+	BodySize    int          `json:"bodySize"`
 }
 
 type harPostData struct {
@@ -112,6 +112,16 @@ type HARImportResult struct {
 	Skipped  int      `json:"skipped"`
 	Failed   int      `json:"failed"`
 	Errors   []string `json:"errors,omitempty"`
+}
+
+// HARExchange is one stored exchange on its way into an export. An edit function
+// passed to ExportHAR may change it; the stored traffic is never touched.
+type HARExchange struct {
+	Meta     ExchangeMeta
+	ReqHead  string
+	ReqBody  []byte
+	RespHead string
+	RespBody []byte
 }
 
 // HARExportResult holds a serialized HAR 1.2 document and truncation metadata.
@@ -290,7 +300,7 @@ VALUES(?,?,?,?,?,?,?)`,
 // ExportHAR exports exchanges matching q as a HAR 1.2 document capped at
 // MaxHARExportEntries entries and MaxHARExportBodyBytes raw body bytes.
 // Callers not filtering by response length should set q.RespMin = -1 and q.RespMax = -1.
-func (t *Traffic) ExportHAR(q PageQuery) (HARExportResult, error) {
+func (t *Traffic) ExportHAR(q PageQuery, edit func([]*HARExchange) error) (HARExportResult, error) {
 	q.Sort = "ts"
 	q.Order = "asc"
 	const pageChunk = 500
@@ -331,18 +341,27 @@ func (t *Traffic) ExportHAR(q PageQuery) (HARExportResult, error) {
 	}
 
 	var rawBodyTotal int64
+	var exchanges []*HARExchange
 	for _, m := range metas {
 		reqHead, reqBody, respHead, respBody, err := t.loadFullExchange(m.ID)
 		if err != nil {
 			continue
 		}
-		if rawBodyTotal+int64(len(reqBody)+len(respBody)) > MaxHARExportBodyBytes && len(doc.Log.Entries) > 0 {
+		if rawBodyTotal+int64(len(reqBody)+len(respBody)) > MaxHARExportBodyBytes && len(exchanges) > 0 {
 			out.Truncated = true
-			out.TruncatedReason = fmt.Sprintf("body cap (%d bytes) reached after %d entries", MaxHARExportBodyBytes, len(doc.Log.Entries))
+			out.TruncatedReason = fmt.Sprintf("body cap (%d bytes) reached after %d entries", MaxHARExportBodyBytes, len(exchanges))
 			break
 		}
 		rawBodyTotal += int64(len(reqBody) + len(respBody))
-		doc.Log.Entries = append(doc.Log.Entries, buildExportHAREntry(m, reqHead, reqBody, respHead, respBody))
+		exchanges = append(exchanges, &HARExchange{Meta: m, ReqHead: reqHead, ReqBody: reqBody, RespHead: respHead, RespBody: respBody})
+	}
+	if edit != nil {
+		if err := edit(exchanges); err != nil {
+			return HARExportResult{}, err
+		}
+	}
+	for _, e := range exchanges {
+		doc.Log.Entries = append(doc.Log.Entries, buildExportHAREntry(e.Meta, e.ReqHead, e.ReqBody, e.RespHead, e.RespBody))
 	}
 	doc.Log.Truncated = out.Truncated
 	doc.Log.TruncatedReason = out.TruncatedReason

@@ -256,8 +256,7 @@ func TestRenderCommandEscapedSpaceBeforeHash(t *testing.T) {
 func TestRenderCommandSecondInterpreter(t *testing.T) {
 	both := []string{
 		"powershell -Command Write-Output {x}", "powershell -NoProfile Write-Output {x}", "pwsh -c {x}",
-		`& "C:\Program Files\PowerShell\7\pwsh.exe" -c {x}`, "iex {x}", "Invoke-Expression {x}",
-		"$h = {x}; iex $h", "{x} | iex", "ssh h ls {x}", "ssh -p 22 user@h {x}", "sudo ssh h ls {x}", "plink h {x}",
+		`& "C:\Program Files\PowerShell\7\pwsh.exe" -c {x}`, "ssh h ls {x}", "ssh -p 22 user@h {x}", "sudo ssh h ls {x}", "plink h {x}",
 		"bash -c {x}", "sh -lc {x}", "echo {x} | bash", "wsl ls {x}", "[scriptblock]::Create({x})",
 	}
 	values := []string{"a; calc", "a b", "a;b", "a&b", "a|b", "$(id)", "a`b", "a'b", "x=y", "a,b", "{x}", "@a", "~", "a\nb", "//srv/s/a"}

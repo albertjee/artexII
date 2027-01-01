@@ -1241,7 +1241,7 @@
   "screen.3eac2c08f7f2f5": "Interception scope saved",
   "screen.52619a5f4ae8ed": "Command interception",
   "screen.d9bb36ccdd362b": "Rules are matched before tool execution. Unmatched commands can be reviewed by the fallback model",
-  "screen.d9d67723d20d7b": "No tools enabled; interception rules and model fallback will not apply",
+  "screen.d9d67723d20d7b": "No tools ticked; only command, custom, MCP and locked platform tools are still checked",
   "screen.f70f700e628d90": "Edit scope",
   "screen.a1817178b44e04": "Interception rules",
   "screen.8cbcf741e727db": "Model profiles",
@@ -1282,7 +1282,7 @@
   "screen.d3dea79ccccfb5": "Deny automatically",
   "screen.06adbde6b3cfd6": "Allow automatically",
   "screen.78df930d18a227": "Enable this rule",
-  "screen.1f08f0b7e619a9": "Only enabled tools enter rule matching. Other tools are allowed directly. Custom tools, MCP tools and the locked platform tools (changes to servers, tools and skills, and asset deletion) are always included",
+  "screen.1f08f0b7e619a9": "Only enabled tools enter rule matching. Other tools are allowed directly. Command tools (Bash, shell_open, shell_send, Monitor), custom tools, MCP tools and the locked platform tools (changes to servers, tools and skills, and asset deletion) are always included",
   "screen.c7167063636d51": "Domain (exact)",
   "screen.c32cb2a23a5830": "Exact match",
   "screen.079fbab1d03325": "IP (exact)",
@@ -2082,5 +2082,6 @@
   "punctuation.b269e4a091": "“",
   "screen.rerunFresh": "Clear activity and transcripts on rerun",
   "screen.judgeDefault": "Default",
+  "screen.monitorTool": "Run a command and watch its output",
   "screen.judgeUnset": "Not set: only command, custom and MCP tool calls are reviewed by the model. Once you use the switch and save, it covers either every tool in the interception scope (on) or none (off; command, custom and MCP calls then wait for your approval). Changes to servers, tools and skills, and asset deletion, are never decided by the model: they wait for your approval unless a rule covers them."
 }

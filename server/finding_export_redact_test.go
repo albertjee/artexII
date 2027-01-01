@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -175,15 +176,30 @@ func TestExportRedactorKeepsTableProse(t *testing.T) {
 }
 
 // A crafted line must not make redaction take quadratic time.
+// growth returns the fastest of three runs on 64 KiB and on 256 KiB of unit.
+func growth(unit string, run func(string)) (small, large time.Duration) {
+	fastest := func(size int) time.Duration {
+		// "x " keeps the line from being read as one header.
+		in := "x " + strings.Repeat(unit, size/len(unit))
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			run(in)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	return fastest(64 << 10), fastest(256 << 10)
+}
+
+// Four times the input takes about 4 times as long when linear and 16 times when
+// quadratic. Comparing the two keeps a busy machine from failing the test.
 func TestExportRedactorIsLinear(t *testing.T) {
 	for _, unit := range []string{`\r\ncookie:\r\n`, `\ncookie:`, `"cookie:`, "token=[REDACTED", "| password ", `-b "a=`,
 		`{"name":"password",`, "%3D%22", "mysql ", "--password ", "hydra -p ", "name: pwd\nvalue:", "Authorization: ", "<add key=", "token:;", "authorization:[REDACTED", "authorization=x12345678&"} {
-		// "x " keeps the line from being read as one header.
-		in := "x " + strings.Repeat(unit, (1<<20)/len(unit))
-		start := time.Now()
-		newExportRedactor(t.Context(), nil).text(in)
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("%q: 1 MiB took %s", unit, took)
+		small, large := growth(unit, func(in string) { newExportRedactor(t.Context(), nil).text(in) })
+		if large > 9*small {
+			t.Errorf("%q: 64 KiB took %s, 256 KiB took %s", unit, small, large)
 		}
 	}
 }

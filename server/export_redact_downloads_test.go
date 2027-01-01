@@ -246,3 +246,36 @@ func TestEvidenceBodyDownloadRedactsByDefault(t *testing.T) {
 		t.Error("preview changed", w.Body)
 	}
 }
+
+// Headers that describe the captured bytes must not stay on a body that changed.
+func TestRedactedHARDropsHeadersOfReplacedBodies(t *testing.T) {
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	_, _ = zw.Write([]byte(`{"note":"KEEP"}`))
+	_ = zw.Close()
+	const respHead = "HTTP 200\nContent-Type: application/json\ncontent-encoding: gzip\nContent-Length: 39\nX-Keep: 1\n"
+	changed := &traffic.HARExchange{
+		ReqHead: "POST / HTTP/1.1\nContent-Length: 23\nX-Keep: 1\n", ReqBody: []byte("password=harLongSecret9x"),
+		RespHead: respHead, RespBody: zipped.Bytes(),
+	}
+	omitted := &traffic.HARExchange{RespHead: respHead, RespBody: []byte("\x00\x01binary")}
+	same := &traffic.HARExchange{
+		ReqHead: "POST / HTTP/1.1\nContent-Length: 4\n", ReqBody: []byte("KEEP"),
+		RespHead: respHead, // a HEAD response has no body
+	}
+	if err := newExportRedactor(t.Context(), nil).harExchanges([]*traffic.HARExchange{changed, omitted, same}); err != nil {
+		t.Fatal(err)
+	}
+	if string(changed.RespBody) != `{"note":"KEEP"}` {
+		t.Fatalf("response body: %s", changed.RespBody)
+	}
+	for _, head := range []string{changed.ReqHead, changed.RespHead, omitted.RespHead} {
+		lower := strings.ToLower(head)
+		if strings.Contains(lower, "content-length") || strings.Contains(lower, "content-encoding") || !strings.Contains(head, "X-Keep: 1") {
+			t.Errorf("replaced body: %q", head)
+		}
+	}
+	if !strings.Contains(same.ReqHead, "Content-Length: 4") || same.RespHead != respHead {
+		t.Errorf("unchanged body: %q %q", same.ReqHead, same.RespHead)
+	}
+}

@@ -3,6 +3,7 @@ package server
 // Redaction of the single downloads: the traffic HAR and one evidence body.
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"strings"
@@ -71,6 +72,7 @@ func (r *exportRedactor) harExchanges(exchanges []*traffic.HARExchange) error {
 		e.Meta.URL = strings.Replace(r.text(e.Meta.URL), "://"+redactedMark+"@", "://", 1)
 		e.Meta.ContentType = r.text(e.Meta.ContentType)
 		e.ReqHead, e.RespHead = r.text(e.ReqHead), r.text(e.RespHead)
+		reqRaw, respRaw := e.ReqBody, e.RespBody
 		if b := bodies[n][0]; b.omitted != "" {
 			e.ReqBody = omittedBody(b.omitted)
 		} else {
@@ -81,8 +83,29 @@ func (r *exportRedactor) harExchanges(exchanges []*traffic.HARExchange) error {
 		} else {
 			e.RespBody = []byte(r.body(string(b.data)))
 		}
+		if !bytes.Equal(reqRaw, e.ReqBody) {
+			e.ReqHead = withoutBodyHeaders(e.ReqHead)
+		}
+		if !bytes.Equal(respRaw, e.RespBody) {
+			e.RespHead = withoutBodyHeaders(e.RespHead)
+		}
 	}
 	return nil
+}
+
+// withoutBodyHeaders drops the headers that describe the captured bytes, for a
+// body that was decoded or changed.
+func withoutBodyHeaders(head string) string {
+	lines := strings.SplitAfter(head, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		name, _, _ := strings.Cut(line, ":")
+		name = strings.TrimSpace(name)
+		if !strings.EqualFold(name, "Content-Encoding") && !strings.EqualFold(name, "Content-Length") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
 }
 
 // downloadRedactedBody writes one evidence body with its credentials removed. A

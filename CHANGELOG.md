@@ -1,4 +1,4 @@
-Rev 1.12 | 2027-01-01
+Rev 1.13 | 2027-01-01
 
 # Changelog
 
@@ -23,7 +23,7 @@ All notable changes to this project are documented in this file. The format is b
 - **A custom command tool parameter could break out of its PowerShell string.** Values were quoted for a Unix shell but run in PowerShell, and a value containing `{name}` could be substituted again.
 - **A custom tool edited or deleted during a session no longer runs** from that session's older copy.
 - **Stdio MCP servers no longer search their work directory** for programs that `cmd.exe` starts.
-- **Traffic HAR exports, task reports and evidence body downloads are redacted by default.** For reports and evidence bodies the originals are a checkbox that starts unchecked; scripts, and HAR exports, need `redact=false`. HAR file names end in `-redacted` or `-raw`. A binary or very large evidence body cannot be redacted, so its download is refused with a hint, and a redacted HAR leaves it out. What the console shows and what ARTEX stores are unchanged, except that copying a report copies the redacted text.
+- **Traffic HAR exports, task reports and evidence body downloads are redacted by default.** For reports and evidence bodies the originals are a checkbox that starts unchecked; scripts, and HAR exports, need `redact=false`. HAR file names end in `-redacted` or `-raw`. A binary or very large evidence body cannot be redacted, so its download is refused with a hint, and a redacted HAR leaves it out. Where redaction changes a body in a HAR, its `Content-Encoding` and `Content-Length` headers are removed. What the console shows and what ARTEX stores are unchanged, except that copying a report copies the redacted text.
 - **Exports also remove command line passwords and YAML `name:`/`value:` secrets,** and a cookie set by a target no longer blanks ordinary report text. A cookie value that does not look like a token is removed only where it appears as a cookie.
 - **File tools follow junctions and symbolic links before checking the task workspace.** `Read`, `Write`, `Edit`, `MultiEdit`, `LS`, `Glob` and `Grep` refuse a path that leads out of it through a link, and `Grep` refuses a directory that holds a link to a text file outside it. Links that stay inside keep working.
 - **The workspace file browser and report screenshot copying no longer follow junctions or symbolic links out of the data directory.** Deleting a link removes only the link.

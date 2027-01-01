@@ -25,7 +25,7 @@ All notable changes to this project are documented in this file. The format is b
 - **The login limit also holds for requests sent together,** because checking and counting are now one step.
 - **`race_http` and `verify_graphql` check asset rules on every redirect,** and approval records show their credentials masked. `race_http` refuses to run under a noise profile, which would send the requests one after another and hide a race.
 - **Traffic IDs are plain data in PoC bundles.** One from an imported archive could add a line to `reproduce.sh` or choose a path in the ZIP.
-- **PoC bundles are built from the saved evidence,** not the traffic log, so they stay complete after a log entry is deleted. A body that is damaged, missing or too large is replaced by the reason.
+- **PoC bundles are built from the saved evidence,** not the traffic log, so they stay complete after a log entry is deleted. A body that is damaged, missing or too large is replaced by the reason, and `reproduce.sh` says when a request body was left out instead of sending a note in its place.
 - **Downloading a PoC bundle no longer changes the finding.** The verification status is worked out from the saved evidence whenever a finding or its bundle is opened, and is not stored. Finding lists and JSON exports therefore leave `verification_status` out.
 - **The setup page asks for the setup token** when `ARTEX_SETUP_TOKEN` is set. Before, first-run setup with a token worked only through the API.
 - **Exact asset rules also match a trailing dot and the IPv6 form of an IPv4 address.**

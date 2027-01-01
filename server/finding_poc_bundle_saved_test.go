@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,80 @@ func TestPoCBundleSaysWhenABodyIsTooLarge(t *testing.T) {
 		if !strings.Contains(b.Exchanges[0].Response, "larger than") || b.VerificationStatus != "verified" {
 			t.Errorf("%q: status %q, response %.200q", query, b.VerificationStatus, b.Exchanges[0].Response)
 		}
+	}
+}
+
+// Opening a finding reads its evidence, so reading has to stop at the limit.
+func TestSavedEvidenceIsNotReadPastTheLimit(t *testing.T) {
+	previous := maxHARRedactedBytes
+	t.Cleanup(func() { maxHARRedactedBytes = previous })
+	s, f, _ := trafficEvidenceServer(t)
+	seedServerEvidenceFlow(t, s, "first", []byte("first body over the limit"))
+	seedServerEvidenceFlow(t, s, "second", []byte("second body"))
+	list, err := s.evidenceStore().Bind(t.Context(), f.FindingID, []db.TrafficRef{{TrafficID: "first"}, {TrafficID: "second"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := 0
+	err = filepath.WalkDir(s.evidenceStore().Dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "second body" {
+			return err
+		}
+		damaged++
+		return os.WriteFile(path, []byte("damaged"), 0o600)
+	})
+	if err != nil || damaged != 1 {
+		t.Fatalf("damaged %d files: %v", damaged, err)
+	}
+	second := func(limit int) string {
+		maxHARRedactedBytes = limit
+		out, err := s.savedExchanges(t.Context(), list.Bindings, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out[1].Response
+	}
+	if got := second(previous); !strings.Contains(got, unreadableBody) {
+		t.Errorf("below the limit: %q", got)
+	}
+	// Reading the damaged body logs a line.
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	if got := second(10); !strings.Contains(got, harLimitReached) || strings.Contains(logged.String(), "left out") {
+		t.Errorf("past the limit the body was still read: %q, log %q", got, logged.String())
+	}
+}
+
+func TestReproduceScriptDoesNotSendAnOmissionNote(t *testing.T) {
+	s, f, request := trafficEvidenceServer(t)
+	seedServerEvidenceFlow(t, s, "upload", []byte("ok"))
+	if _, err := s.m.traffic.DB().Exec(`UPDATE exchange_bodies SET req_body=? WHERE id='upload'`, []byte("\x89PNG\x00binary")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.traffic.DB().Exec(`UPDATE exchanges SET req_len=11 WHERE id='upload'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.evidenceStore().Bind(t.Context(), f.FindingID, []db.TrafficRef{{TrafficID: "upload"}}); err != nil {
+		t.Fatal(err)
+	}
+	w := request("GET", fmt.Sprintf("/api/exploration/findings/%d/poc-bundle", f.FindingID), "")
+	b := decodeBundle(t, w.Body.String())
+	if !strings.Contains(b.Exchanges[0].Request, "binary content") || strings.Contains(b.Exchanges[0].CurlCommand, "omitted") {
+		t.Errorf("request %q, curl %q", b.Exchanges[0].Request, b.Exchanges[0].CurlCommand)
+	}
+	// The redactor can leave a body out as well.
+	direct, err := buildPoCBundle(&db.DBFinding{ID: 1}, []PoCBundleExchange{{
+		TrafficID: "ex", Method: "POST", URL: "http://a.test/", Request: "POST / HTTP/1.1\n\n\x89PNG\x00",
+	}}, newExportRedactor(t.Context(), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := bundleFiles(t, direct)["reproduce.sh"]
+	if strings.Contains(script, "--data-raw") || !strings.Contains(script, "# The request body was left out") {
+		t.Errorf("script:\n%s", script)
 	}
 }

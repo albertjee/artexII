@@ -35,6 +35,8 @@ type PoCBundleExchange struct {
 	// proof is the readable text the finding is judged on; empty means the
 	// request and response above.
 	proof string
+	// requestOmitted is set when the request holds a note instead of its body.
+	requestOmitted bool
 }
 
 // PoCBundle is a self-contained, integrity-hashed proof package for one finding.
@@ -190,7 +192,11 @@ func buildPoCBundle(f *db.DBFinding, exchanges []PoCBundleExchange, red *exportR
 	for i := range exchanges {
 		sum := sha256.Sum256([]byte(exchanges[i].Request + "\n\n" + exchanges[i].Response))
 		exchanges[i].SHA256 = hex.EncodeToString(sum[:])
-		exchanges[i].CurlCommand = buildCurlFromRawHTTP(exchanges[i].Method, exchanges[i].URL, exchanges[i].Request)
+		request := exchanges[i].Request
+		if exchanges[i].requestOmitted {
+			request, _ = splitHTTPMessage(request)
+		}
+		exchanges[i].CurlCommand = buildCurlFromRawHTTP(exchanges[i].Method, exchanges[i].URL, request)
 	}
 	bundle := PoCBundle{
 		SchemaVersion:      "artex-poc-bundle-v1",
@@ -264,6 +270,7 @@ func (r *exportRedactor) pocBundle(f *db.DBFinding, exchanges []PoCBundleExchang
 		for _, side := range []*string{&out[i].Request, &out[i].Response} {
 			head, body, omitted := message(*side)
 			if omitted != "" {
+				out[i].requestOmitted = out[i].requestOmitted || side == &out[i].Request
 				body = string(omittedBody(omitted))
 			} else {
 				body = r.body(body)
@@ -281,31 +288,34 @@ func (r *exportRedactor) pocBundle(f *db.DBFinding, exchanges []PoCBundleExchang
 // be included is replaced by the reason.
 func (s *Server) savedExchanges(ctx context.Context, bindings []db.FindingTrafficBinding, raw bool) ([]PoCBundleExchange, error) {
 	store, total := s.evidenceStore(), 0
-	side := func(snapshot db.TrafficEvidenceSnapshot, name string) (message, proof string) {
+	side := func(snapshot db.TrafficEvidenceSnapshot, name string) (message, proof string, left bool) {
 		head, length := snapshot.ReqHead, snapshot.ReqLen
 		if name == "response" {
 			head, length = snapshot.RespHead, snapshot.RespLen
 		}
 		head = strings.TrimRight(head, "\r\n") + "\n\n"
 		if length == 0 {
-			return head, head
+			return head, head, false
 		}
-		stored, omitted := readStoredBody(store, snapshot, name)
-		var text []byte
-		if omitted == "" {
-			text, omitted = redactableBody(stored, contentEncoding(head))
-		}
-		if total += len(stored) + len(text); total > maxHARRedactedBytes {
-			text, omitted = nil, harLimitReached
+		var stored, text []byte
+		omitted := harLimitReached
+		// Opening a body reads all of it, so stop before that.
+		if total <= maxHARRedactedBytes {
+			if stored, omitted = readStoredBody(store, snapshot, name); omitted == "" {
+				text, omitted = redactableBody(stored, contentEncoding(head))
+			}
+			if total += max(len(stored), len(text)); total > maxHARRedactedBytes {
+				text, omitted = nil, harLimitReached
+			}
 		}
 		proof = head + string(text)
 		switch {
 		case raw && omitted != harLimitReached && len(stored) > 0 && len(stored) <= maxRedactBodyBytes:
-			return head + string(stored), proof
+			return head + string(stored), proof, false
 		case omitted != "":
-			return head + "[body omitted from export: " + omitted + "]", proof
+			return head + "[body omitted from export: " + omitted + "]", proof, true
 		}
-		return proof, proof
+		return proof, proof, false
 	}
 	out := make([]PoCBundleExchange, 0, len(bindings))
 	for _, b := range bindings {
@@ -320,8 +330,8 @@ func (s *Server) savedExchanges(ctx context.Context, bindings []db.FindingTraffi
 			Status:    b.Snapshot.Status,
 		}
 		var reqProof, respProof string
-		ex.Request, reqProof = side(b.Snapshot, "request")
-		ex.Response, respProof = side(b.Snapshot, "response")
+		ex.Request, reqProof, ex.requestOmitted = side(b.Snapshot, "request")
+		ex.Response, respProof, _ = side(b.Snapshot, "response")
 		ex.proof = reqProof + "\n\n" + respProof
 		out = append(out, ex)
 	}
@@ -454,6 +464,9 @@ func renderPoCBundleZIP(bundle PoCBundle) ([]byte, error) {
 			ex.Method, ex.URL, ex.Request, ex.Status, ex.Response)
 		if err := addFile(fmt.Sprintf("exchanges/%02d-%s.http", i+1, id), []byte(httpBlob)); err != nil {
 			return nil, err
+		}
+		if ex.requestOmitted {
+			script.WriteString("# The request body was left out of this bundle. Add it before running step " + fmt.Sprint(i+1) + ".\n")
 		}
 		if ex.CurlCommand != "" {
 			script.WriteString(fmt.Sprintf("# Step %d (%s)\n%s\n\n", i+1, id, ex.CurlCommand))

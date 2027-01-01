@@ -126,7 +126,7 @@ func (l *dataLease) stopRequests(ctx context.Context) <-chan struct{} {
 	return signaled
 }
 
-func requestDataShutdown(dir string, timeout time.Duration) error {
+func requestDataShutdown(dir string, timeout time.Duration) (err error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -138,10 +138,20 @@ func requestDataShutdown(dir string, timeout time.Duration) error {
 	}
 	// Persist the request before signaling. The batch launcher can be between
 	// processes when the request arrives, so the next relaunch must see it.
-	marker, err := os.OpenFile(filepath.Join(root, launcherStopFile), os.O_CREATE|os.O_WRONLY, 0600)
+	markerPath := filepath.Join(root, launcherStopFile)
+	marker, err := os.OpenFile(markerPath, os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("record Windows stop request: %w", err)
 	}
+	// A failed stop must leave nothing behind, or the next relaunch would honor
+	// the marker and leave ARTEX down.
+	defer func() {
+		if err != nil {
+			if removeErr := os.Remove(markerPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				err = errors.Join(err, removeErr)
+			}
+		}
+	}()
 	if err := marker.Close(); err != nil {
 		return err
 	}
@@ -150,7 +160,16 @@ func requestDataShutdown(dir string, timeout time.Duration) error {
 		return err
 	}
 	deadline := time.Now().Add(timeout)
-	signaled := false
+	var signaled windows.Handle // held so that a failed stop can take the signal back
+	defer func() {
+		if signaled == 0 {
+			return
+		}
+		if err != nil {
+			_ = windows.ResetEvent(signaled)
+		}
+		_ = windows.CloseHandle(signaled)
+	}()
 	for time.Now().Before(deadline) {
 		file, err := openLeaseFile(root, windows.OPEN_EXISTING)
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
@@ -163,20 +182,23 @@ func requestDataShutdown(dir string, timeout time.Duration) error {
 		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			return err
 		}
-		if !signaled {
+		if signaled == 0 {
+			// The event can be missing for a moment while an instance starts.
 			event, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name)
 			if err == nil {
-				sendErr := windows.SetEvent(event)
-				windows.CloseHandle(event)
-				if sendErr != nil {
-					return sendErr
+				if err := windows.SetEvent(event); err != nil {
+					windows.CloseHandle(event)
+					return err
 				}
-				signaled = true
-			} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+				signaled = event
+			} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				return err
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if signaled == 0 {
+		return fmt.Errorf("the stop request could not reach the ARTEX instance that holds %s: it may be running in another logon session (another user, a service or a scheduled task), so stop it there", root)
 	}
 	return fmt.Errorf("the ARTEX instance did not release its data directory within %s", timeout)
 }

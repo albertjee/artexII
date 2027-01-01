@@ -7,11 +7,11 @@ package db
 // the operator can edit, disable, or delete.
 const (
 	// Docker socket, host PID-1 root/namespaces/fd/environ, process environments,
-	// nsenter, chroot /, and bind mounts. A /proc path counts only where a local
-	// path starts: inside a URL it is an ordinary file inclusion test.
+	// nsenter, chroot /, and bind mounts. A /proc path in the query
+	// of a URL is an ordinary file inclusion test and does not count.
 	hostEscapePattern = `(?i)(?:/var)?/run/docker\.sock\b` +
-		`|(?:^|[\s"'<])/proc/1/(?:root|ns|fd|environ)\b` +
-		`|(?:^|[\s"'<])/proc/(?:[0-9]+|self)/environ\b` +
+		`|(?:^|[\s"';|<(])[^\s"'?]*/proc/1/(?:root|ns|fd|environ)\b` +
+		`|(?:^|[\s"';|<(])[^\s"'?]*/proc/(?:[0-9]+|self)/environ\b` +
 		`|\bnsenter\b` +
 		`|\bchroot\s+/` +
 		`|\bmount\b[^;&|\n\\]{0,80}(?:--bind\b|-o\s+[^\s;&|\\]*\bbind\b)`

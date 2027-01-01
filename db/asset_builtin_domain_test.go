@@ -12,6 +12,7 @@ func TestBuiltinDomainRulesMatchOnlyTheEndOfAName(t *testing.T) {
 	}{
 		{".int", "www.nato.int", true}, {".int", "www.nato.int.", true}, {".mil", "www.army.mil", true}, {".mil", "www.eb.mil.br", true},
 		{".gov", "www.nasa.gov", true}, {".gov", "www.service.gov.uk", true}, {".gov.cn", "www.beijing.gov.cn", true},
+		{".gov", "www.gov.scot", true}, {".gov", "www.gov.wales", true}, {".edu", "portal.edu.example", true}, {".int", "www.nato.int:8443", true},
 		{".int", "db.internal", false}, {".int", "www.intel.com", false}, {".int", "portal.int.example.com", false}, {".mil", "www.milan.it", false},
 	} {
 		if _, _, got := MatchAssetInterceptRules(builtin(c.pattern), []string{c.host}, nil, nil); got != c.want {

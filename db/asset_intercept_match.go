@@ -48,10 +48,11 @@ func (r AssetInterceptRule) ActiveAt(now time.Time) bool {
 }
 
 // hasDomainEnding reports whether a name ends in the given domain, also when a
-// country code follows, as in .gov.uk. The built-in rules name such endings, and
-// .int must not match db.internal or www.intel.com.
+// country code follows, as in .mil.br. The built-in .int and .mil rules need it, so
+// that they do not match db.internal or www.milan.it.
 func hasDomainEnding(name, ending string) bool {
-	name = strings.TrimSuffix(strings.TrimSpace(name), ".")
+	name, _, _ = strings.Cut(strings.TrimSpace(name), ":") // without a port
+	name = strings.TrimSuffix(name, ".")
 	if strings.HasSuffix(name, ending) {
 		return true
 	}
@@ -88,7 +89,7 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 	case "fuzzy_domain":
 		lp := strings.ToLower(p)
 		contains := strings.Contains
-		if r.Builtin && strings.HasPrefix(lp, ".") {
+		if r.Builtin && (lp == ".int" || lp == ".mil") {
 			contains = hasDomainEnding
 		}
 		for _, d := range domains {

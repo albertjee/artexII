@@ -1,4 +1,4 @@
-Rev 1.20 | 2027-01-01
+Rev 1.21 | 2027-01-01
 
 # Changelog
 
@@ -26,8 +26,8 @@ All notable changes to this project are documented in this file. The format is b
 - **`race_http` and `verify_graphql` check asset rules on every redirect,** and approval records show their credentials masked. `race_http` refuses to run under a noise profile, which would send the requests one after another and hide a race.
 - **Traffic IDs are plain data in PoC bundles.** One from an imported archive could add a line to `reproduce.sh` or choose a path in the ZIP. A bundle's verification status is now judged each time instead of staying `verified`.
 - **Exact asset rules also match a trailing dot and the IPv6 form of an IPv4 address.**
-- **Built-in domain rules match the end of a name,** with or without a country code, so `.int` and `.mil` no longer block `db.internal` or `www.milan.it`. Rules you wrote still match anywhere.
-- **The new host-protection rules apply to command tools only,** and no longer deny a `/proc/self/environ` file inclusion test in a URL.
+- **The new built-in `.int` and `.mil` rules match the end of a name,** with or without a country code, so they do not block `db.internal` or `www.milan.it`. All other domain rules still match anywhere in a name.
+- **The new host-protection rules apply to command tools only,** and no longer deny a `/proc/self/environ` file inclusion test in the query of a URL.
 - **Rule expiry is kept** when a task is created with a temporary rule and when a task rule is edited in the console.
 - **Uploading a file name that Windows cannot hold no longer hangs,** and neither does stopping the DNS callback listener right after it starts.
 - **PoC bundles are redacted by default,** like the other finding exports, including the curl commands in `reproduce.sh`. The bundle says so in `redacted`, and its hashes describe the redacted content. The console downloads the redacted bundle; the original needs `redact=false`.

@@ -72,7 +72,17 @@ var (
 	plainExpansion = regexp.MustCompile("^\\$(\\([^()`'\"\u2018-\u201e]*\\)|\\{\\w*\\})")
 	hereString     = regexp.MustCompile("^@[" + singleQuotes + doubleQuotes + "][ \t]*[\r\n]")
 	// Text after which the next word is run as a command.
-	invokes  = regexp.MustCompile(`(?i)(^\s*|[;|&({\n\r]\s*|(^|\s)[.=]\s+|\b(start-process|saps|start)(\s+-filepath)?\s+)$`)
+	invokes = regexp.MustCompile(`(?i)(^\s*|[;|&({\n\r]\s*|(^|\s)[.=]\s+|\b(start-process|saps|start)(\s+-filepath)?\s+)$`)
+	// invokeOp is what makes the following value itself a command.
+	invokeOp = regexp.MustCompile(`(?i)(&|(^|[;|({\n\r])\s*(\.|saps|start)|\bstart-process)(\s+-filepath)?\s*$`)
+	// A variable run as a command, and an assignment that fills one.
+	invokesVariable = regexp.MustCompile(`(?i)(&|(^|[;|({\n\r])\s*(\.|saps|start)|\bstart-process)(\s+-filepath)?\s*\$`)
+	assigned        = regexp.MustCompile(`\$[\w:]+\s*=\s*$`)
+	// Text after which bash evaluates a word even though it is quoted: a
+	// substring offset, a subscript, or a name given to a builtin.
+	bashEvaluates = regexp.MustCompile(`(\$\{[^}]*\[[^}]*|\$\{[#!]?\w+:([^-=+?}][^}]*)?|(^|[\s;|&(])[A-Za-z_]\w*\[[^\]\s]*|` +
+		`(^|[;|&(\n]|\bthen\b|\bdo\b)\s*(let\s+[^;|&\n]*|(declare|typeset|local)\s+([^;|&\n]*-[A-Za-z]*i[^;|&\n]*|[^;|&\n]*\s)?|(read|unset)\s+([^<;|&\n]*\s)?)|` +
+		`(^|[\s;|&(])(printf|test|\[)\s+([^;|&\n]*\s)?-v\s+)$`)
 	quoted   = regexp.MustCompile("[" + singleQuotes + "]([^" + singleQuotes + "]*)[" + singleQuotes + "]|[" + doubleQuotes + "]([^" + doubleQuotes + "]*)[" + doubleQuotes + "]")
 	bareWord = regexp.MustCompile(`[^\s;|&(){}<>]+`)
 )
@@ -83,6 +93,9 @@ type scanner struct {
 	state    int
 	unsure   string // set once the rest of the template cannot be followed
 	escaped  int    // where the text after the last escape pair starts
+	// bash only: open parentheses of (( )), brackets of $[ ], and inside [[ ]].
+	parens, brackets int
+	condition        bool
 }
 
 func renderCommand(template string, params map[string]any, windows bool, lookPath func(string) (string, error)) (string, error) {
@@ -97,9 +110,10 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 	}
 	sc := &scanner{windows: windows, template: template}
 	var out, fixed strings.Builder // fixed is the template without its placeholders
-	var filled []string            // names whose value became an argument on Windows
-	var commands []string          // command words that a value is part of
-	lastEnd, used := -1, false
+	var filled []string            // names whose value became shell input
+	var valueCommands []string     // command words that a value is or completes
+	var valueStrings []string      // values in a position that may name a command
+	lastEnd, used, firstValue := -1, false, 0
 	for i := 0; i < len(template); {
 		name, ok := placeholder(template[i:])
 		if !ok {
@@ -115,6 +129,8 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 		switch {
 		case sc.unsure != "":
 			return "", refusef("the command template uses %s, so the quoting of {%s} cannot be checked", sc.unsure, name)
+		case sc.parens > 0 || sc.brackets > 0 || sc.condition:
+			return "", refusef("the command template has {%s} inside (( )), $[ ] or [[ ]], where bash evaluates it", name)
 		case sc.state == inLineComment || sc.state == inBlockComment:
 			return "", refusef("the command template has {%s} in a comment: remove it", name)
 		case sc.state != inCode:
@@ -124,16 +140,30 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 			if err := sc.checkPlace(name, i, end, i == lastEnd || followed); err != nil {
 				return "", err
 			}
+			if !windows && bashEvaluates.MatchString(template[:i]) {
+				return "", refusef("the command template has {%s} where bash evaluates it even when quoted", name)
+			}
 			if windows {
 				if err := checkWindowsValue(name, params[name], template, i, end); err != nil {
 					return "", err
 				}
-				filled = append(filled, name)
-				start := strings.LastIndexFunc(template[:i], endsWord) + 1
-				if invokes.MatchString(template[:start]) {
-					commands = append(commands, template[start:i]+value+cutWord(template[end:]))
-				}
 			}
+			filled = append(filled, name)
+			start := strings.LastIndexFunc(template[:i], endsWord) + 1
+			head, word := template[:start], template[start:i]+value+cutWord(template[end:])
+			whole := start == i
+			switch {
+			case whole && invokeOp.MatchString(head),
+				whole && assigned.MatchString(head) && invokesVariable.MatchString(template),
+				!whole && invokes.MatchString(head),
+				!windows && invokes.MatchString(head):
+				valueCommands = append(valueCommands, word)
+			case invokes.MatchString(head):
+				valueStrings = append(valueStrings, value)
+			}
+		}
+		if firstValue == 0 {
+			firstValue = fixed.Len()
 		}
 		out.WriteString(quoteArg(value, windows))
 		fixed.WriteByte(' ')
@@ -145,23 +175,44 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 	if len(filled) == 0 {
 		return out.String(), nil
 	}
-	words := strings.FieldsFunc(fixed.String(), func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(";|&(){}"+singleQuotes+doubleQuotes, r)
-	})
-	literals, commandWords := splitCommand(fixed.String())
-	words, commands = append(words, literals...), append(commands, commandWords...)
-	batch := func(w string) bool { return isBatch(w, lookPath) }
-	// A command given as a relative path is found in the work directory, which
-	// the approval gate does not know.
-	if slices.ContainsFunc(append(words, commands...), batch) || slices.ContainsFunc(commands, isRelativeScript) {
-		for _, name := range filled {
+	values := make([]string, len(filled))
+	for i, name := range filled {
+		values[i] = ParamText(params[name])
+	}
+	if reader := secondReader(fixed.String(), firstValue, valueCommands, values, windows); reader.name != "" {
+		if reader.encoded {
+			return "", refusef("the command template passes a parameter to an encoded PowerShell command: use a script tool")
+		}
+		for i, name := range filled {
+			if !reader.plain(values[i]) {
+				return "", refusef("parameter %q is read a second time by %s, so it may only hold letters, digits and . _ - / : @ + (no spaces)", name, reader.name)
+			}
+		}
+	}
+	if windows && runsBatch(fixed.String(), valueCommands, valueStrings, lookPath) {
+		for i, name := range filled {
 			// cmd.exe reads the line again, and also splits on , ; and =.
-			if strings.ContainsAny(ParamText(params[name]), "&|<>^%!(),;=\r\n") {
+			if strings.ContainsAny(values[i], "&|<>^%!(),;=\r\n") {
 				return "", refusef("parameter %q has a line break or one of & | < > ^ %% ! ( ) , ; = and this command runs through cmd.exe or a batch file", name)
 			}
 		}
 	}
 	return out.String(), nil
+}
+
+// runsBatch reports whether a command line may reach cmd.exe. Only words of the
+// template are looked up: a value could name a host to be contacted.
+func runsBatch(fixed string, valueCommands, valueStrings []string, lookPath func(string) (string, error)) bool {
+	words := strings.FieldsFunc(fixed, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(";|&(){}"+singleQuotes+doubleQuotes, r)
+	})
+	literals, commands := splitCommand(fixed)
+	return slices.ContainsFunc(append(append(words, literals...), commands...), func(w string) bool { return isBatch(w, lookPath) }) ||
+		// A command given as a relative or network path is not looked at.
+		slices.ContainsFunc(commands, isUnseenScript) ||
+		slices.ContainsFunc(valueStrings, isBatchName) ||
+		// What a value names is unknown unless it says it is a program.
+		slices.ContainsFunc(valueCommands, func(w string) bool { return isBatchName(w) || !isProgram(w) })
 }
 
 // step reads template text at i that is not a placeholder, updates the state and
@@ -175,6 +226,7 @@ func (sc *scanner) step(i int, placeholder func(string) (string, bool)) int {
 			return size
 		}
 		_, next := utf8.DecodeRuneInString(rest[size:])
+		sc.escaped = i + size + next
 		return size + next
 	}
 	prev := ' '
@@ -263,11 +315,31 @@ func (sc *scanner) stepBash(rest string, r rune, size int, prev rune, pair func(
 			return 2
 		case r == '`':
 			sc.state = inBacktick
+		case sc.parens == 0 && strings.HasPrefix(rest, "(("):
+			sc.parens = 2
+			return 2
+		case sc.parens > 0 && r == '(':
+			sc.parens++
+		case sc.parens > 0 && r == ')':
+			sc.parens--
+		case strings.HasPrefix(rest, "$["):
+			sc.brackets++
+			return 2
+		case sc.brackets > 0 && r == '[':
+			sc.brackets++
+		case sc.brackets > 0 && r == ']':
+			sc.brackets--
+		case strings.HasPrefix(rest, "[[") && strings.ContainsRune(" \t\n;|&()", prev) && len(rest) > 2 && strings.ContainsRune(" \t\n", rune(rest[2])):
+			sc.condition = true
+			return 2
+		case strings.HasPrefix(rest, "]]") && strings.ContainsRune(" \t\n", prev):
+			sc.condition = false
+			return 2
 		case r == '#' && (len(rest) == len(sc.template) || len(sc.template)-len(rest) != sc.escaped) && strings.ContainsRune(" \t\n;|&()<>", prev):
 			sc.state = inLineComment
 		case strings.HasPrefix(rest, "<<<"):
 			return 3
-		case strings.HasPrefix(rest, "<<"):
+		case sc.parens == 0 && strings.HasPrefix(rest, "<<"):
 			sc.unsure = "a here-document"
 			return 2
 		}
@@ -402,22 +474,33 @@ func checkWindowsValue(name string, raw any, template string, i, end int) error 
 	return nil
 }
 
-// isRelativeScript reports a relative command path that may name a batch file.
-func isRelativeScript(word string) bool {
-	lower := strings.ToLower(word)
-	if !strings.ContainsAny(lower, `\/`) || strings.Contains(lower, "://") {
-		return false
-	}
-	absolute := strings.HasPrefix(lower, `\`) || strings.HasPrefix(lower, "/") || len(lower) > 1 && lower[1] == ':'
-	switch path.Ext(lower) {
+// isProgram reports a name that cannot be a batch file.
+func isProgram(word string) bool {
+	switch strings.ToLower(path.Ext(word)) {
 	case ".exe", ".com", ".ps1":
-		return false
+		return true
 	}
-	return !absolute
+	return false
 }
 
-// isBatch reports whether a word of a command is, or would run, cmd.exe.
-func isBatch(word string, lookPath func(string) (string, error)) bool {
+// isNetworkPath reports a path that starts with two slashes of either kind.
+func isNetworkPath(word string) bool {
+	return len(word) > 1 && strings.IndexByte(`\/`, word[0]) >= 0 && strings.IndexByte(`\/`, word[1]) >= 0
+}
+
+// isUnseenScript reports a relative or network command path that may name a
+// batch file: the gate does not know the work directory and does not look at
+// other hosts.
+func isUnseenScript(word string) bool {
+	if !strings.ContainsAny(word, `\/`) || strings.Contains(word, "://") || isProgram(word) {
+		return false
+	}
+	rooted := strings.HasPrefix(word, `\`) || strings.HasPrefix(word, "/") || len(word) > 1 && word[1] == ':'
+	return isNetworkPath(word) || !rooted
+}
+
+// isBatchName reports whether a word says by itself that cmd.exe will run.
+func isBatchName(word string) bool {
 	lower := strings.ToLower(word)
 	if strings.Contains(lower, "comspec") {
 		return true
@@ -425,13 +508,18 @@ func isBatch(word string, lookPath func(string) (string, error)) bool {
 	if strings.Contains(lower, "://") {
 		return false
 	}
-	batchExt := func(p string) bool {
-		ext := strings.ToLower(path.Ext(p))
-		return ext == ".cmd" || ext == ".bat"
-	}
-	if base := lower[strings.LastIndexAny(lower, `\/`)+1:]; base == "cmd" || base == "cmd.exe" || batchExt(base) {
+	base := lower[strings.LastIndexAny(lower, `\/`)+1:]
+	return base == "cmd" || base == "cmd.exe" || strings.HasSuffix(base, ".cmd") || strings.HasSuffix(base, ".bat")
+}
+
+// isBatch reports whether a word of the template is, or would run, cmd.exe.
+func isBatch(word string, lookPath func(string) (string, error)) bool {
+	if isBatchName(word) {
 		return true
 	}
+	if strings.Contains(word, "://") || isNetworkPath(word) {
+		return false
+	}
 	found, err := lookPath(word)
-	return err == nil && batchExt(found)
+	return err == nil && isBatchName(found)
 }

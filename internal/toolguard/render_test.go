@@ -35,7 +35,8 @@ func refused(t *testing.T, windows bool, template string, params map[string]any)
 		t.Errorf("template %q: got %q, %v; want no command and a RefusedError", template, got, err)
 	}
 	for _, v := range params {
-		if s := ParamText(v); len(s) > 3 && strings.Contains(err.Error(), s) {
+		// A refusal may name the interpreter, which a value can also name.
+		if s := ParamText(v); len(s) > 3 && s != "powershell" && strings.Contains(err.Error(), s) {
 			t.Errorf("template %q: refusal echoes the value: %v", template, err)
 		}
 	}
@@ -137,7 +138,7 @@ func TestRenderCommandWindowsValues(t *testing.T) {
 func TestRenderCommandBatchTargets(t *testing.T) {
 	templates := []string{
 		"run.cmd {v}", `& "C:\Program Files\x\Run.BAT" {v}`, "cmd /c echo {v}", `C:\Windows\System32\cmd.exe /c echo {v}`,
-		"& $env:ComSpec /c echo {v}", "npm view {v}", "Start-Process npm {v}", `.\scan {v}`, "$t='x.cmd'; & $t {v}",
+		"& $env:ComSpec /c echo {v}", "npm view {v}", `.\scan {v}`, "$t='x.cmd'; & $t {v}",
 		`& "C:\My Tools\shim" {v}`, `tools\scan {v}`, `.\scan.v2 {v}`, `echo 1; & "..\a b\scan" {v}`,
 	}
 	values := []string{"a&b", "a|b", "%OS%", "a^b", "a<b", "a>b", "a!b", "a(b", "a)b", "a\nb", "a\rb", "a=b", "a,b", "a;b", "a & b"}
@@ -235,6 +236,148 @@ func TestRenderCommandNativeArguments(t *testing.T) {
 		}
 		if want := []string{values[0], "--x=" + values[1], "NEXT"}; err != nil || !slices.Equal(got, want) {
 			t.Errorf("values %q arrived as %q (%v)", values, got, err)
+		}
+	}
+}
+
+// An escaped space does not start a comment, so the quote after it is real.
+func TestRenderCommandEscapedSpaceBeforeHash(t *testing.T) {
+	for windows, template := range map[bool]string{
+		true:  "echo a` #'\n{v} ' # '",
+		false: "echo a\\ #'\n{v} ' # '",
+	} {
+		if !refused(t, windows, template, map[string]any{"v": "s3cretval"}) {
+			t.Errorf("windows=%v: template %q was accepted", windows, template)
+		}
+	}
+}
+
+// A value that a second interpreter reads again has to be a plain word.
+func TestRenderCommandSecondInterpreter(t *testing.T) {
+	both := []string{
+		"powershell -Command Write-Output {x}", "powershell -NoProfile Write-Output {x}", "pwsh -c {x}",
+		`& "C:\Program Files\PowerShell\7\pwsh.exe" -c {x}`, "iex {x}", "Invoke-Expression {x}",
+		"$h = {x}; iex $h", "{x} | iex", "ssh h ls {x}", "ssh -p 22 user@h {x}", "sudo ssh h ls {x}", "plink h {x}",
+		"bash -c {x}", "sh -lc {x}", "echo {x} | bash", "wsl ls {x}", "[scriptblock]::Create({x})",
+	}
+	values := []string{"a; calc", "a b", "a;b", "a&b", "a|b", "$(id)", "a`b", "a'b", "x=y", "a,b", "{x}", "@a", "~", "a\nb", "//srv/s/a"}
+	for _, windows := range []bool{true, false} {
+		list := slices.Clone(both)
+		if windows {
+			list = append(list, "Start-Process ping -ArgumentList {x}", "saps ping {x}", "start ping {x}")
+		} else {
+			list = append(list, "eval echo {x}", "bash <<< {x}", "$s -c x; {x} -c ls; bash -c {x}")
+		}
+		for _, template := range list {
+			for _, v := range values {
+				if !refused(t, windows, template, map[string]any{"x": v}) {
+					t.Errorf("windows=%v: template %q accepted %q", windows, template, v)
+				}
+			}
+			for _, v := range []string{"host-1.example.com", "user@10.0.0.1", "80", "/var/log/a_b.log", "-la", "a+b:c"} {
+				if refused(t, windows, template, map[string]any{"x": v}) {
+					t.Errorf("windows=%v: template %q refused the plain value %q", windows, template, v)
+				}
+			}
+		}
+		// A value can name the interpreter or its flag.
+		for template, params := range map[string]map[string]any{
+			"& {t} -Command {x}": {"t": "powershell", "x": "a;b"},
+			"bash {f} {x}":       {"f": "-c", "x": "a;b"},
+		} {
+			if !refused(t, windows, template, params) {
+				t.Errorf("windows=%v: template %q accepted %v", windows, template, params)
+			}
+		}
+		// Nothing here is read a second time.
+		for _, template := range []string{
+			"ssh-keygen -F {x}", "nmap --script ssh-brute {x}", "bash script.sh {x}", "powershell -File a.ps1 -Name {x}",
+			"curl ssh://h {x}", "systemctl start {x}", "git commit -m {x}",
+		} {
+			if refused(t, windows, template, map[string]any{"x": "a b; c"}) {
+				t.Errorf("windows=%v: template %q refused a value", windows, template)
+			}
+		}
+	}
+	// A backslash means nothing to PowerShell, but bash consumes it.
+	path := map[string]any{"x": `C:\temp\a.txt`}
+	if refused(t, true, "iex Get-Item {x}", path) || !refused(t, true, "ssh h cat {x}", path) {
+		t.Error("a Windows path should pass to PowerShell only")
+	}
+	if !refused(t, true, "iex {x}", map[string]any{"x": `\\srv\s\a.exe`}) {
+		t.Error("a network path was accepted as code")
+	}
+	// An encoded command is code whatever the characters are.
+	for _, template := range []string{"powershell -enc {x}", "powershell -e {x}", "pwsh -EncodedCommand {x}"} {
+		if !refused(t, true, template, map[string]any{"x": "ZWNobw"}) {
+			t.Errorf("template %q was accepted", template)
+		}
+	}
+}
+
+// The gate renders before any decision, so rendering must not reach out to a
+// host that a value names.
+func TestRenderCommandLookups(t *testing.T) {
+	var looked []string
+	record := func(name string) (string, error) {
+		looked = append(looked, name)
+		return fakeLookPath(name)
+	}
+	for _, template := range []string{
+		"$h = {v}", "echo ({v})", "& {v} x", "Start-Process {v}", ". {v}", `C:\tools\{v} x`, `{v}\run x`,
+		`\\srv\share\tool {v}`, "//srv/share/tool {v}",
+	} {
+		for _, v := range []string{`\\attacker\s\x`, "//attacker/s/x", "attacker"} {
+			_, _ = renderCommand(template, map[string]any{"v": v}, true, record)
+		}
+	}
+	for _, name := range looked {
+		if strings.Contains(name, "attacker") || strings.HasPrefix(strings.ReplaceAll(name, "/", `\`), `\\`) {
+			t.Errorf("looked up %q", name)
+		}
+	}
+}
+
+func TestRenderCommandValueAsCommand(t *testing.T) {
+	url := "http://h/?a=1&b=2"
+	for _, tc := range []struct {
+		template string
+		params   map[string]any
+		refused  bool
+	}{
+		{"& {t} {v}", map[string]any{"t": "npm", "v": "a&b"}, true},
+		{`C:\tools\{t} {v}`, map[string]any{"t": "npm", "v": "a&b"}, true},
+		{"& {t} {v}", map[string]any{"t": "curl.exe", "v": url}, false},
+		{"$t = {t}; & $t {v}", map[string]any{"t": "npm", "v": "a&b"}, true},
+		{"$h = {v}; curl $h", map[string]any{"v": url}, false},
+		{"echo ({v})", map[string]any{"v": url}, false},
+		{`\\srv\s\run {v}`, map[string]any{"v": "a&b"}, true},
+		{`\\srv\s\run.exe {v}`, map[string]any{"v": url}, false},
+	} {
+		if got := refused(t, true, tc.template, tc.params); got != tc.refused {
+			t.Errorf("template %q params %v: refused=%v, want %v", tc.template, tc.params, got, tc.refused)
+		}
+	}
+}
+
+// bash evaluates a quoted value in arithmetic and in some builtins.
+func TestRenderCommandBashEvaluation(t *testing.T) {
+	params := map[string]any{"v": "s3cretval"}
+	for _, template := range []string{
+		"echo $(( {v} + 1 ))", "echo $(( ((1+2)) * {v} ))", "(( {v} )) && echo hi", "[[ {v} -eq 0 ]]",
+		"[[ -n x && {v} -eq 0 ]]", "echo $[ {v} ]", "let x={v}", "true && let {v}", "echo ${a:{v}}", "echo ${a[{v}]}",
+		"a[{v}]=1", "declare -i y={v}", "declare {v}", "[ -v {v} ]", "test -v {v}", "printf -v {v} x", "read {v}", "unset {v}",
+	} {
+		if !refused(t, false, template, params) {
+			t.Errorf("template %q was accepted", template)
+		}
+	}
+	for _, template := range []string{
+		"[[ -n $X ]] && tool {v}", "echo $((1+2)) {v}", "(( i++ )); tool {v}", "grep [[:alpha:]] {v}",
+		"echo ${x:-{v}}", "[ {v} = x ]", "read x <<< {v}", "declare y={v}", "printf %s {v}", "tool --let {v}",
+	} {
+		if refused(t, false, template, params) {
+			t.Errorf("template %q was refused", template)
 		}
 	}
 }

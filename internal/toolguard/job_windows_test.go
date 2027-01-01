@@ -39,6 +39,12 @@ func TestWindowsToolJobFixture(t *testing.T) {
 		fmt.Println("FIXTURE_MEMORY_DENIED")
 		time.Sleep(100 * time.Millisecond)
 		os.Exit(7)
+	case "memory-handled":
+		if _, err := windows.VirtualAlloc(0, 256<<20, windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE); err == nil {
+			t.Fatal("excess allocation unexpectedly succeeded")
+		}
+		fmt.Println("FIXTURE_MEMORY_DENIED")
+		os.Exit(0)
 	case "parent", "waiting":
 		child := exec.Command(os.Args[0], "-test.run=^TestWindowsToolJobFixture$")
 		child.Env = append(os.Environ(), jobFixtureRole+"=child")
@@ -110,6 +116,20 @@ func TestWindowsToolJobReportsMemoryDenial(t *testing.T) {
 	}
 	if !strings.Contains(result.MemoryFailure(), "Windows job memory limit (64 MiB") {
 		t.Fatalf("missing limit diagnostics: %+v", result)
+	}
+}
+
+// As on Linux, a memory failure means the limit ended the command, not that a
+// command which handled the refusal and succeeded ran into it.
+func TestWindowsToolJobHandledMemoryDenialSucceeds(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsToolJobFixture$")
+	cmd.Env = append(os.Environ(), jobFixtureRole+"=memory-handled")
+	result := Run(t.Context(), Config{MemoryLimitMB: 64}, cmd)
+	if !strings.Contains(result.Output, "FIXTURE_MEMORY_DENIED") {
+		t.Fatalf("Windows did not deny excess allocation: exit=%d output=%q (%v)", result.ExitCode, result.Output, result.Err)
+	}
+	if result.Err != nil || result.ExitCode != 0 || result.MemoryFailure() != "" {
+		t.Fatalf("a command that succeeded was reported as failed: %+v", result)
 	}
 }
 

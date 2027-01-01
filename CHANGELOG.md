@@ -1,4 +1,4 @@
-Rev 1.5 | 2026-12-31
+Rev 1.6 | 2026-12-31
 
 # Changelog
 
@@ -10,6 +10,7 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Tools no longer inherit ARTEX's whole environment.** Shells, command and script tools and stdio MCP servers get an allowlisted set of variables. Other variables, such as `JAVA_HOME` or `GITHUB_TOKEN`, are dropped and their names are logged at startup. To pass one to tools, put it in a `.env` file next to `config.json` and restart. ARTEX refuses to pass its database settings and model API keys from that file, as well as `PATH`, `HOME`, temp and Python path names.
 - **On Windows, everything a tool starts ends when ARTEX exits or is killed,** including stdio MCP servers behind a `.cmd` shim.
+- **On Windows, the per-command memory and process limits are now enforced** for shell commands and custom command and script tools. Each command, with everything it starts, may commit 2048 MiB of memory (`ARTEX_TOOL_MEMORY_LIMIT_MB`) and run 256 processes at once (`ARTEX_TOOL_PIDS_LIMIT`). Set either variable in ARTEX's own environment (not the tools' `.env` file) to change it, or to `0` to turn that limit off. A command that the memory limit made fail says so.
 - **On Windows, only one ARTEX runs per data directory.** `artexII.bat` no longer replaces a running instance: a second start exits with code 76, and `artexII.bat --stop` stops it. When upgrading from an older build, close the old app and its launcher window yourself once.
 - **Ctrl+Break in the launcher window no longer shuts down PostgreSQL.** The output of starting PostgreSQL now goes to its log only.
 - **A gated command no longer runs just because nothing matched it.** A shell, `Monitor` or custom command/script call that no rule or model verdict covers now waits for human approval and is denied after the judge ask timeout (300 s by default). Before, it ran whenever the model judge was off. Custom command and script tools are always gated; a saved tool list still controls the built-in tools.

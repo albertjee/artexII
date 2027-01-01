@@ -131,6 +131,9 @@ wait:
 		select {
 		case result := <-waited:
 			res.ExitCode, res.Err = result.exitCode, result.err
+			// As on Linux, a memory failure is a command the limit ended, not one
+			// that handled a refused allocation and succeeded.
+			res.WindowsMemoryLimited = job != nil && result.exitCode != 0 && job.memoryDenied()
 			kill() // one-shot commands must not leave workers behind
 			break wait
 		case <-ctx.Done():
@@ -164,7 +167,6 @@ wait:
 	}
 	res.KilledByCgroup = scope != nil && scope.active && scope.OOMKilled()
 	res.MemoryKilled = res.MemoryKilled || res.KilledByCgroup
-	res.WindowsMemoryLimited = job != nil && job.memoryDenied()
 	if res.MemoryKilled || res.WindowsMemoryLimited {
 		res.TimedOut = false
 	}

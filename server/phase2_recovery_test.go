@@ -42,6 +42,13 @@ func TestAdminRotationAndStreamScope(t *testing.T) {
 	if initialized.Code != 200 || len(initialized.Result().Cookies()) != 1 {
 		t.Fatalf("init: %d %s", initialized.Code, initialized.Body)
 	}
+	// Only rows this test created: init refuses a database that has a password.
+	// A leftover session version answers 401 to later tests that share it.
+	defer func() {
+		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key IN ($1,'auth.session_version')`, authPassKey); err != nil {
+			t.Errorf("remove admin credentials: %v", err)
+		}
+	}()
 	old := initialized.Result().Cookies()[0]
 	if !old.HttpOnly || old.SameSite != http.SameSiteStrictMode {
 		t.Fatal("admin cookie is missing browser protections")

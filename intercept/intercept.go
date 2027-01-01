@@ -259,7 +259,7 @@ func (i *Interceptor) rules() ([]compiledRule, error) {
 // are, whatever list is saved: the scope list in the UI cannot show MCP tools,
 // and the agent can create custom ones.
 func (i *Interceptor) IsToolEnabled(name string) bool {
-	if i.isExternalTool(name) {
+	if platformChanges[name] || i.isExternalTool(name) {
 		return true
 	}
 	enabled := i.scope()
@@ -531,7 +531,7 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	i.mu.RLock()
 	rv := i.reviewer
 	i.mu.RUnlock()
-	if rv == nil || !i.judgeApplies(tool) {
+	if rv == nil || platformChanges[tool] || !i.judgeApplies(tool) {
 		return Decision{}, false
 	}
 	if i.needsVerdict(tool) {

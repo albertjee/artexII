@@ -21,6 +21,7 @@ All notable changes to this project are documented in this file. The format is b
 - **Unmatched MCP and custom HTTP calls wait for approval when the model judge is off**, and custom HTTP tools are always gated. The approver sees the method, URL, body and header names of a custom HTTP call. An `allow` rule on the tool name exempts a trusted MCP server.
 - **A command tool parameter is refused when it cannot be passed as one literal argument**, for example a value with a double quote on Windows or a `&` sent to a batch file. A template that puts quotes around a `{placeholder}` is refused on every platform: remove the quotes.
 - **A deny or ask rule with a broken pattern now denies** instead of being skipped, and while the tool list is unreadable every call is denied.
+- **Registering an MCP server or custom tool needs approval.** `create_mcp`, `update_mcp`, `create_custom_tool` and `update_custom_tool` wait for a person, not the model judge, whatever the tool list says, and are denied after the ask timeout. An `allow` rule on the tool name exempts one.
 - **The judge settings page** says when the setting has never been chosen, and saving the page no longer changes it.
 
 ### Fixed

@@ -40,10 +40,17 @@ func (i *Interceptor) isExternalTool(name string) bool {
 	return strings.HasPrefix(name, "mcp__") || i.customKind(name) != ""
 }
 
+// platformChanges register servers and tools that outlive the session (an enabled
+// MCP server is launched at the next start), so a rule or a person decides them.
+var platformChanges = map[string]bool{
+	"create_mcp": true, "update_mcp": true,
+	"create_custom_tool": true, "update_custom_tool": true,
+}
+
 // needsVerdict reports whether a call to the tool never runs on its own: it
 // needs a rule, a model verdict or a person.
 func (i *Interceptor) needsVerdict(name string) bool {
-	return i.isCommandTool(name) || i.isExternalTool(name)
+	return platformChanges[name] || i.isCommandTool(name) || i.isExternalTool(name)
 }
 
 // judgeApplies resolves the three states of llm_judge_enabled. Unset covers
@@ -59,8 +66,8 @@ func (i *Interceptor) judgeApplies(tool string) bool {
 	return i.needsVerdict(tool)
 }
 
-// HoldUnjudged returns the human-approval decision for a command, custom or MCP
-// tool that no rule or model verdict covered. It always denies on timeout,
+// HoldUnjudged returns the human-approval decision for a command, custom, MCP or
+// platform change tool that no rule or model verdict covered. It always denies on timeout,
 // whatever the judge's own ask settings say. Other tools return false.
 func (i *Interceptor) HoldUnjudged(tool string) (Decision, bool) {
 	if !i.needsVerdict(tool) {

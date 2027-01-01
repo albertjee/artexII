@@ -137,6 +137,10 @@ function groupTools(dbTools: Tool[], ui: UITranslate) {
 
 // ---- form state ----
 
+// Custom tools and platform changes are intercepted whatever the saved list says.
+const PLATFORM_CHANGES = ["create_mcp", "update_mcp", "create_custom_tool", "update_custom_tool"];
+const alwaysIntercepted = (t: { key: string; system?: boolean }) => !t.system || PLATFORM_CHANGES.includes(t.key);
+
 type RuleForm = {
   name: string;
   enabled: boolean;
@@ -1133,8 +1137,8 @@ export default function InterceptPage() {
                       <div key={t.key} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted/50">
                         <Switch
                           id={`scope-${t.key}`}
-                          checked={!t.system || enabledTools.has(t.key)}
-                          disabled={!t.system} // custom tools are intercepted whatever the list says
+                          checked={alwaysIntercepted(t) || enabledTools.has(t.key)}
+                          disabled={alwaysIntercepted(t)}
                           onCheckedChange={(v) => toggleTool(t.key, v)}
                         />
                         <label htmlFor={`scope-${t.key}`} className="flex-1 min-w-0 cursor-pointer">

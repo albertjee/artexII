@@ -227,13 +227,10 @@ var (
 	splatted   = regexp.MustCompile(`^@([A-Za-z_]\w*)$`)
 	// A word with one of these names is the script, whatever option precedes it.
 	scriptFile = regexp.MustCompile(`(?i)\.(?:pyw?|[cm]?js|ts|pl|pm|rb|php|phar)$`)
-	// A word that may stand between a command and the program it runs.
-	beforeProgram = regexp.MustCompile(`(?s)^(?:-.*|[A-Za-z_]\w*=.*|[0-9]+(?:\.[0-9]+)?[smhd]?)$`)
-	// Words that run the command after them.
-	launchers = []string{"sudo", "doas", "env", "nohup", "nice", "time", "timeout", "command", "exec", "xargs",
-		"setsid", "stdbuf", "run", "then", "do", "else", "!", "start-process", "saps", "start"}
-	// Commands whose later words are again a command line.
-	remoteShells = []string{"ssh", "plink", "wsl", "cmd"}
+	// Commands that only search or look up the words that follow them. Anywhere
+	// else an interpreter's name may start a program.
+	textTools = []string{"grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls",
+		"which", "where", "man"}
 )
 
 // codeReader looks for code that a parameter is part of. It returns the
@@ -343,22 +340,12 @@ func (c *codeReader) expressionArgument(i int) string {
 	return p
 }
 
-// atCommand reports that words[i] is where a program goes: first in its
-// command, or after words that run what follows them.
+// atCommand reports that words[i] may be a program: no search or lookup tool
+// stands before it in its command.
 func (c *codeReader) atCommand(i int) bool {
 	for j := i - 1; j >= 0 && c.words[j].sep == ""; j-- {
-		text := c.words[j].text
-		switch {
-		case slices.Contains(launchers, programName(text)), strings.HasSuffix(text, "="),
-			text == "--", text == "-exec", text == "-execdir":
-			return true
-		case beforeProgram.MatchString(text):
-		case j > 0 && strings.HasPrefix(c.words[j-1].text, "-"): // an option's value
-		default:
-			for j > 0 && c.words[j-1].sep == "" {
-				j--
-			}
-			return slices.Contains(remoteShells, programName(c.words[j].text))
+		if slices.Contains(textTools, programName(c.words[j].text)) {
+			return false
 		}
 	}
 	return true
@@ -375,7 +362,7 @@ func (c *codeReader) asOption(i int) string {
 		return w.param
 	}
 	if strings.HasPrefix(w.text, "$") {
-		if p := c.holds(i); p != "" && strings.HasPrefix(ParamText(c.params[p]), "-") {
+		if p := c.holds(i); p != "" && strings.HasPrefix(strings.TrimLeft(ParamText(c.params[p]), " \t\r\n"), "-") {
 			return p
 		}
 	}

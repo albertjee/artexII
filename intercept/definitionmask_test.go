@@ -19,3 +19,16 @@ func TestTraceMasksCustomToolDefinitions(t *testing.T) {
 		}
 	}
 }
+
+// A spec sent as text is code too: what it removes stays readable.
+func TestMaskDefinitionSpecSentAsText(t *testing.T) {
+	for _, exec := range []string{
+		`"{\"code\":\"session='backups2024'; shutil.rmtree(session); k='` + fakeGitHub + `'\"}"`,
+		`"session='backups2024'; shutil.rmtree(session); k='` + fakeGitHub + `'"`,
+	} {
+		got := string(maskDefinitionCall("create_custom_tool", []byte(`{"key":"gate_new","exec":`+exec+`}`)))
+		if !strings.Contains(got, "backups2024") || strings.Contains(got, fakeGitHub) {
+			t.Errorf("exec %s: %s", exec, got)
+		}
+	}
+}

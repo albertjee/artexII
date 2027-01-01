@@ -50,7 +50,14 @@ func maskString(m map[string]any, key string, mask func(string) string) {
 }
 
 func maskExec(params map[string]any) {
-	maskString(params, "exec", maskCredentials) // a spec sent as text
+	if text, ok := params["exec"].(string); ok { // a spec sent as text
+		var spec map[string]any
+		if json.Unmarshal([]byte(text), &spec) == nil {
+			params["exec"] = spec
+		} else {
+			params["exec"] = maskCode(text)
+		}
+	}
 	exec, _ := params["exec"].(map[string]any)
 	for key, mask := range definitionFields {
 		maskString(exec, key, mask)

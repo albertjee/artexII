@@ -20,6 +20,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--output", default="artifacts/go-tests")
 parser.add_argument("--package", action="append", dest="packages")
 parser.add_argument("--test", help="regular expression matching selected top-level test names")
+parser.add_argument("--database-prefix", default="artex_test_", help="prefix of the temporary databases")
 args = parser.parse_args()
 selected = re.compile(args.test) if args.test else None
 admin = os.environ["ARTEX_TEST_ADMIN_DSN"]
@@ -81,7 +82,8 @@ def database_sql(statement):
         ],
         check=True,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         env=psql_env,
     )
 
@@ -124,7 +126,7 @@ packages = subprocess.check_output(
         *(args.packages or ["./..."]),
     ],
     cwd=root,
-    text=True,
+    encoding="utf-8",
 ).splitlines()
 summary = {"passed": [], "failed": [], "skipped_subtests": [], "not_dropped": []}
 with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
@@ -132,7 +134,9 @@ with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
         import_path, directory, internal, external = package.split("|")
         if int(internal) + int(external) == 0:
             continue
-        binary = Path(temporary) / f"package-{index}.test"
+        # Windows can only re-run a .exe from a .cmd shim, as some fixtures do.
+        suffix = ".test.exe" if os.name == "nt" else ".test"
+        binary = Path(temporary) / f"package-{index}{suffix}"
         subprocess.run(
             ["go", "test", "-c", "-o", str(binary), import_path], cwd=root, check=True
         )
@@ -142,14 +146,16 @@ with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
             [str(binary), "-test.list", "^Test"],
             cwd=directory,
             env=discovery_env,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         tests = [
             name for name in listing.splitlines()
             if re.fullmatch(r"Test\w+", name) and (selected is None or selected.search(name))
         ]
         for name in tests:
-            database = "artex_test_" + uuid.uuid4().hex
+            # Short enough that a test can append its own suffix within 63 bytes.
+            database = args.database_prefix + uuid.uuid4().hex[:16]
             database_sql(f'CREATE DATABASE "{database}"')
             env = dict(
                 os.environ,
@@ -170,12 +176,13 @@ with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
                     cwd=directory,
                     env=env,
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=100,
                 )
                 raw = result.stdout + result.stderr
                 log = redact(raw)
-                (output / (key + ".log")).write_text(log)
+                (output / (key + ".log")).write_text(log, encoding="utf-8")
                 db_skipped = any(
                     reason in raw.lower()
                     for reason in (
@@ -209,4 +216,4 @@ print(
 )
 if selected is not None and not summary["passed"] and not summary["failed"]:
     raise SystemExit("Selected test pattern matched no tests")
-raise SystemExit(1 if summary["failed"] else 0)
+raise SystemExit(1 if summary["failed"] or summary["not_dropped"] else 0)

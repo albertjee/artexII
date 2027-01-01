@@ -32,6 +32,8 @@ func TestWindowsDataLeaseFixture(t *testing.T) {
 	case "sleeper":
 		time.Sleep(30 * time.Second)
 	case "quick":
+	case "stopper":
+		t.Fatal(requestDataShutdown(filepath.Join(dir, "data"), 30*time.Second))
 	case "owner-exit", "owner-wait":
 		if _, err := acquireDataLease(filepath.Join(dir, "data")); err != nil {
 			t.Fatal(err)

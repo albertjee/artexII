@@ -18,6 +18,10 @@ import (
 const instanceLockFile = ".artex-instance.lock"
 const launcherStopFile = ".artex-stop-requested"
 
+// launcherStopPendingFile exists only while a stop is waiting. Windows removes it
+// when the waiting process ends, however it ends.
+const launcherStopPendingFile = ".artex-stop-pending"
+
 type dataLease struct {
 	file, event windows.Handle
 	stopWatch   context.CancelFunc
@@ -136,25 +140,15 @@ func requestDataShutdown(dir string, timeout time.Duration) (err error) {
 	} else if err != nil {
 		return err
 	}
-	// Persist the request before signaling. The batch launcher can be between
-	// processes when the request arrives, so the next relaunch must see it.
-	markerPath := filepath.Join(root, launcherStopFile)
-	marker, err := os.OpenFile(markerPath, os.O_CREATE|os.O_WRONLY, 0600)
+	// Record the request before signaling. The batch launcher can be between
+	// processes when the request arrives, so the next relaunch must see it. Only a
+	// stop that succeeds leaves a lasting marker: a failed or killed one must not
+	// cancel a later relaunch.
+	pending, err := holdPendingStop(root)
 	if err != nil {
 		return fmt.Errorf("record Windows stop request: %w", err)
 	}
-	// A failed stop must leave nothing behind, or the next relaunch would honor
-	// the marker and leave ARTEX down.
-	defer func() {
-		if err != nil {
-			if removeErr := os.Remove(markerPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				err = errors.Join(err, removeErr)
-			}
-		}
-	}()
-	if err := marker.Close(); err != nil {
-		return err
-	}
+	defer windows.CloseHandle(pending)
 	name, err := shutdownEventName(root)
 	if err != nil {
 		return err
@@ -173,11 +167,13 @@ func requestDataShutdown(dir string, timeout time.Duration) (err error) {
 	for time.Now().Before(deadline) {
 		file, err := openLeaseFile(root, windows.OPEN_EXISTING)
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-			return nil
+			return recordStop(root)
 		}
 		if err == nil {
-			windows.CloseHandle(file)
-			return nil
+			// Recorded while the lease is held, so a manual start cannot come in
+			// between and then find a marker meant for the previous instance.
+			defer windows.CloseHandle(file)
+			return recordStop(root)
 		}
 		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			return err
@@ -203,19 +199,43 @@ func requestDataShutdown(dir string, timeout time.Duration) (err error) {
 	return fmt.Errorf("the ARTEX instance did not release its data directory within %s", timeout)
 }
 
+// holdPendingStop creates the pending marker. Full sharing lets a second stop
+// hold it too.
+func holdPendingStop(dir string) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(filepath.Join(dir, launcherStopPendingFile))
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	return windows.CreateFile(name, windows.GENERIC_WRITE|windows.DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_ALWAYS, windows.FILE_FLAG_DELETE_ON_CLOSE, 0)
+}
+
+func recordStop(dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, launcherStopFile), nil, 0600); err != nil {
+		return fmt.Errorf("record Windows stop request: %w", err)
+	}
+	return nil
+}
+
 func launcherStopped(dir string, relaunch bool) (bool, error) {
-	marker := filepath.Join(dir, launcherStopFile)
-	if relaunch {
-		_, err := os.Stat(marker)
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+	for _, name := range []string{launcherStopPendingFile, launcherStopFile} {
+		marker := filepath.Join(dir, name)
+		if !relaunch {
+			// A new manual launch is an explicit request to start again. This also
+			// clears a pending marker that a power cut left behind.
+			if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return false, err
+			}
+			continue
 		}
-		return err == nil, err
+		_, err := os.Stat(marker)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
 	}
-	// A new manual launch is an explicit request to start again.
-	err := os.Remove(marker)
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	return false, err
+	return false, nil
 }

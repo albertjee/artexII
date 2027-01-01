@@ -5,11 +5,13 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/url"
 	"regexp"
 	"slices"
@@ -47,13 +49,17 @@ Redaction works by recognising where secrets usually appear. Read the content be
 // replaced everywhere in it. It only works on copies: stored evidence and
 // findings are never changed.
 type exportRedactor struct {
+	ctx      context.Context
+	store    *evidence.Store // where the bodies are read from
 	secrets  map[string]bool
 	replacer *strings.Replacer
 	scanned  map[string]bool // bodies already scanned
+	// unreadable holds the hashes of bodies whose stored copy is lost or damaged.
+	unreadable map[string]bool
 }
 
-func newExportRedactor() *exportRedactor {
-	return &exportRedactor{secrets: map[string]bool{}, scanned: map[string]bool{}}
+func newExportRedactor(ctx context.Context, store *evidence.Store) *exportRedactor {
+	return &exportRedactor{ctx: ctx, store: store, secrets: map[string]bool{}, scanned: map[string]bool{}, unreadable: map[string]bool{}}
 }
 
 // notSecrets are words that commonly follow a sensitive name without being the
@@ -66,7 +72,7 @@ var notSecrets = map[string]bool{
 
 func (r *exportRedactor) add(value string) {
 	value = strings.TrimSpace(value)
-	if len(value) < minGlobalSecretLen || strings.Contains(value, redactedMark) || notSecrets[strings.ToLower(value)] || r.secrets[value] {
+	if len(value) < minGlobalSecretLen || strings.Contains(value, "[REDACTED") || notSecrets[strings.ToLower(value)] || r.secrets[value] {
 		return
 	}
 	r.secrets[value] = true
@@ -186,11 +192,15 @@ func sensitiveName(name string) bool {
 		name = parts[len(parts)-1]
 	}
 	switch name {
-	case "auth", "xauth", "xsession", "pass", "pw", "sid", "session", "sig", "otp", "pin", "jwt":
+	case "auth", "xauth", "pass", "pw", "sid", "sig", "otp", "pin", "jwt":
+		return true
+	}
+	// laravel_session, _myapp_session and the like.
+	if strings.HasSuffix(name, "session") {
 		return true
 	}
 	for _, part := range []string{"password", "passwd", "passphrase", "passcode", "userpass", "pwd", "secret", "token", "apikey", "accesskey",
-		"privatekey", "authkey", "authorization", "cookie", "credential", "sessionid", "sessid", "signature", "csrf", "xsrf"} {
+		"privatekey", "authkey", "authorization", "authentication", "connectsid", "cookie", "credential", "sessionid", "sessid", "signature", "csrf", "xsrf"} {
 		if strings.Contains(name, part) {
 			return true
 		}
@@ -283,9 +293,9 @@ var (
 	pairNameRE       = regexp.MustCompile(`([A-Za-z0-9_.%\[\]-]+)=`)
 	labelNameRE      = regexp.MustCompile("(?i)(?:password|passwd|passphrase|passcode|pwd|secret|token|api[_ -]?key)[A-Za-z0-9_-]*[*_`]*[ \t]*(?::=|==|[:=])")
 	formShapeRE      = regexp.MustCompile(`^[A-Za-z0-9_.%+\[\]-]+=[^\r\n]*$`)
-	xmlElementRE     = regexp.MustCompile(`<([A-Za-z0-9_.:-]+)(?:\s[^<>]*)?>((?:<!\[CDATA\[(?s:.*?)\]\]>|[^<])+)</`)
+	xmlElementRE     = regexp.MustCompile(`<([A-Za-z0-9_.:-]+)(\s[^<>]*)?>((?:<!\[CDATA\[(?s:.*?)\]\]>|[^<])+)</`)
 	htmlTagRE        = regexp.MustCompile(`<[A-Za-z][^<>]*>`)
-	htmlNameRE       = regexp.MustCompile(`(?i)\s(?:name|id|type|property)\s*=\s*["']?([A-Za-z0-9_.:\[\]-]+)`)
+	htmlNameRE       = regexp.MustCompile(`(?i)\s(?:name|id|type|property|key)\s*=\s*["']?([A-Za-z0-9_.:\[\]-]+)`)
 	htmlValueRE      = regexp.MustCompile(`(?i)\s(?:value|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 	multipartRE      = regexp.MustCompile(`(?i)\bname="([^"\r\n]*)"[^\r\n]*\r?\n(?:[A-Za-z-]+:[^\r\n]*\r?\n)*\r?\n`)
 	userinfoRE       = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^/\s"'<>?#]+)@`)
@@ -294,24 +304,55 @@ var (
 	basicRE          = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/]{8,}={0,2})`)
 	knownTokenRE     = regexp.MustCompile(`(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,})`)
 	nonLetterInToken = regexp.MustCompile(`[0-9._~+/=]`)
+
+	encodedRE      = regexp.MustCompile("[^\\s&=?#\"'<>`]*%[0-9A-Fa-f]{2}[^\\s&=?#\"'<>`]*")
+	percentByteRE  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	curlCookieRE   = regexp.MustCompile(`(?m)(?:^|[ \t])(?:-b|--cookie)(?:=|[ \t]+)`)
+	inlineCookieRE = regexp.MustCompile("(?i)(set-)?cookie[*_`\"']*[ \t]*:[ \t]*[*_`]*")
+	cookieValueRE  = regexp.MustCompile("^([A-Za-z0-9_.\\[\\]-]+)=([^;\\s\"'<>`\\\\]*)")
+	inlineAuthRE   = regexp.MustCompile("(?i)(?:authorization|authentication)[*_`\"']*[ \t]*[:=][ \t]*[*_`]*")
+	authSchemeRE   = regexp.MustCompile(`(?i)^(?:(?:bearer|basic|token|apikey|api-key|api_key|key|digest|jwt|oauth|sso-key|splunk)[ \t]+)?`)
+	objectRE       = regexp.MustCompile(`\{[^{}]*\}`)
+	nameMemberRE   = regexp.MustCompile(`(?i)\b(?:name|key|header|field)\\*["']?[ \t\r\n]*(?::|=>)[ \t\r\n]*\\*["']([A-Za-z0-9_.\[\] -]+)\\*["']`)
+	valueMemberRE  = regexp.MustCompile(`(?i)\bvalue\\*["']?[ \t\r\n]*(?::|=>)[ \t\r\n]*`)
 )
 
+// maxDecodeDepth bounds how often a value that was percent-encoded repeatedly is decoded.
+const maxDecodeDepth = 3
+
 // scrub applies the location rules.
-func (r *exportRedactor) scrub(s string) string {
+func (r *exportRedactor) scrub(s string) string { return r.scrubAt(s, 0) }
+
+func (r *exportRedactor) scrubAt(s string, depth int) string {
+	if depth < maxDecodeDepth && strings.Contains(s, "%") {
+		s = encodedRE.ReplaceAllStringFunc(s, func(v string) string { return r.encodedValue(v, depth) })
+	}
 	s = privateKeyRE.ReplaceAllStringFunc(s, r.hide)
 	s = replaceValues(s, headerNameRE, r.headerValue)
+	s = replaceValues(s, inlineCookieRE, r.inlineCookie)
+	s = replaceValues(s, curlCookieRE, r.curlCookie)
+	s = replaceValues(s, inlineAuthRE, r.inlineAuth)
+	if strings.Contains(s, "|") {
+		s = r.tables(s)
+	}
+	s = objectRE.ReplaceAllStringFunc(s, r.nameValueObject)
 	s = replaceValues(s, quotedKeyRE, r.quotedKeyValue)
 	s = replaceValues(s, pairNameRE, r.pairValue)
 	s = replaceValues(s, labelNameRE, r.labelValue)
-	s = replaceGroup(s, xmlElementRE, 2, func(m []string) (string, bool) {
-		name := m[1][strings.LastIndex(m[1], ":")+1:]
-		if !sensitiveName(name) || strings.TrimSpace(m[2]) == "" {
+	s = replaceGroup(s, xmlElementRE, 3, func(m []string) (string, bool) {
+		// The element is named for the secret, or its attributes are, as in
+		// <entry key="password">x</entry>.
+		sensitive := sensitiveName(m[1][strings.LastIndex(m[1], ":")+1:])
+		for _, attr := range htmlNameRE.FindAllStringSubmatch(m[2], -1) {
+			sensitive = sensitive || sensitiveName(attr[1])
+		}
+		if !sensitive || strings.TrimSpace(m[3]) == "" {
 			return "", false
 		}
-		if inner, ok := strings.CutPrefix(m[2], "<![CDATA["); ok {
+		if inner, ok := strings.CutPrefix(m[3], "<![CDATA["); ok {
 			return "<![CDATA[" + r.hide(strings.TrimSuffix(inner, "]]>")) + "]]>", true
 		}
-		return r.hide(m[2]), true
+		return r.hide(m[3]), true
 	})
 	s = htmlTagRE.ReplaceAllStringFunc(s, r.htmlTag)
 	s = replaceValues(s, multipartRE, func(m []string, rest string) (int, string) {
@@ -368,6 +409,180 @@ func (r *exportRedactor) basicCredential(userPass string) {
 	}
 }
 
+// encodedValue looks inside a percent-encoded value, such as a JSON document in
+// a form field or a redirect target carrying a token.
+func (r *exportRedactor) encodedValue(v string, depth int) string {
+	decoded := percentByteRE.ReplaceAllStringFunc(strings.ReplaceAll(v, "+", " "), func(e string) string {
+		b, _ := strconv.ParseUint(e[1:], 16, 8)
+		return string([]byte{byte(b)})
+	})
+	if decoded == v || !strings.ContainsAny(decoded, "=:<{|%") {
+		return v
+	}
+	out := r.scrubAt(decoded, depth+1)
+	if out == decoded {
+		return v
+	}
+	return strings.ReplaceAll(url.QueryEscape(out), url.QueryEscape(redactedMark), redactedMark)
+}
+
+// inlineCookie handles "Cookie: a=b; c=d" in the middle of a line.
+func (r *exportRedactor) inlineCookie(m []string, rest string) (int, string) {
+	var out strings.Builder
+	end := 0
+	for {
+		loc := cookieValueRE.FindStringSubmatchIndex(rest[end:])
+		if loc == nil {
+			break
+		}
+		out.WriteString(rest[end : end+loc[4]])
+		out.WriteString(r.hide(rest[end+loc[4] : end+loc[5]]))
+		end += loc[1]
+		next := end
+		for next < len(rest) && (rest[next] == ';' || rest[next] == ' ') {
+			next++
+		}
+		// What follows the first pair of Set-Cookie is attributes.
+		if m[1] != "" || next == end || !cookieValueRE.MatchString(rest[next:]) {
+			break
+		}
+		out.WriteString(rest[end:next])
+		end = next
+	}
+	return end, out.String()
+}
+
+// curlCookie handles the argument of curl -b and --cookie. Without "=" it names
+// a cookie file and is left alone.
+func (r *exportRedactor) curlCookie(_ []string, rest string) (int, string) {
+	quote, value := "", rest
+	if rest != "" && (rest[0] == '"' || rest[0] == '\'') {
+		quote = rest[:1]
+		value = rest[1 : 1+quotedEnd(rest[1:], quote)]
+	} else if end := strings.IndexAny(rest, " \t\r\n"); end >= 0 {
+		value = rest[:end]
+	}
+	if !strings.Contains(value, "=") {
+		return 0, ""
+	}
+	parts := strings.Split(value, ";")
+	for i, part := range parts {
+		parts[i] = r.cookiePair(part)
+	}
+	return len(quote) + len(value), quote + strings.Join(parts, ";")
+}
+
+// inlineAuth handles "Authorization: ApiKey x" in the middle of a sentence.
+func (r *exportRedactor) inlineAuth(_ []string, rest string) (int, string) {
+	scheme := authSchemeRE.FindString(rest)
+	value := rest[len(scheme):]
+	if end := strings.IndexAny(value, " \t\r\n\"'<>`,;\\"); end >= 0 {
+		value = value[:end]
+	}
+	value = strings.TrimRight(value, ".:)]}*_")
+	if len(value) < 8 || strings.HasPrefix(value, "[REDACTED") {
+		return 0, ""
+	}
+	// A short lowercase word is prose, as in "Basic authentication", unless a
+	// "...key" scheme says otherwise; even then it is removed here only.
+	if len(value) < 20 && strings.Trim(value, "abcdefghijklmnopqrstuvwxyz") == "" {
+		if !strings.Contains(strings.ToLower(scheme), "key") {
+			return 0, ""
+		}
+		return len(scheme) + len(value), scheme + redactedMark
+	}
+	return len(scheme) + len(value), scheme + r.hide(value)
+}
+
+// tables handles Markdown tables: a sensitive column heading covers the cells
+// below it, and a cell naming a credential covers the cell after it.
+func (r *exportRedactor) tables(s string) string {
+	lines := strings.Split(s, "\n")
+	var columns map[int]bool
+	for i, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
+			columns = nil
+			continue
+		}
+		if tableRule(line) {
+			continue
+		}
+		cells := strings.Split(line, "|")
+		if i+1 < len(lines) && tableRule(lines[i+1]) {
+			columns = map[int]bool{}
+			for j, cell := range cells {
+				columns[j] = sensitiveCell(cell)
+			}
+			continue
+		}
+		for j := range cells {
+			switch {
+			case columns[j]:
+				cells[j] = r.hideCell(cells[j])
+			case sensitiveCell(cells[j]) && j+1 < len(cells) && !columns[j+1]:
+				cells[j+1] = r.hideCell(cells[j+1])
+			}
+		}
+		lines[i] = strings.Join(cells, "|")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// tableRule reports whether line is the |---|:--:| row under a table heading.
+func tableRule(line string) bool {
+	line = strings.TrimSpace(line)
+	return strings.HasPrefix(line, "|") && strings.Contains(line, "-") && strings.Trim(line, "|-: \t") == ""
+}
+
+func sensitiveCell(cell string) bool {
+	cell = strings.Trim(cell, " \t\r*_`")
+	return len(strings.Fields(cell)) <= 3 && sensitiveName(cell)
+}
+
+func (r *exportRedactor) hideCell(cell string) string {
+	value := strings.Trim(cell, " \t\r*_`")
+	if value == "" || strings.HasPrefix(value, "[REDACTED") {
+		return cell
+	}
+	// Words and phrases are as likely to be description as secret: remove them
+	// here only.
+	mark := redactedMark
+	if !strings.ContainsAny(value, " \t") && (len(value) >= 12 || strings.Trim(value[1:], "abcdefghijklmnopqrstuvwxyz") != "") {
+		mark = r.hide(value)
+	}
+	return strings.Replace(cell, value, mark, 1)
+}
+
+// nameValueObject handles objects such as {"name": "password", "value": "x"}.
+func (r *exportRedactor) nameValueObject(object string) string {
+	for _, m := range nameMemberRE.FindAllStringSubmatch(object, -1) {
+		if sensitiveName(m[1]) {
+			return replaceValues(object, valueMemberRE, r.memberValue)
+		}
+	}
+	return object
+}
+
+// valueEnd finds where a header value stops: at a line break, real or written as
+// \r\n, or at the quote that opened the argument holding it. It looks no further,
+// so that a line repeating a header name is still read only once.
+func valueEnd(s, quote string, escapedLines bool) int {
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\r' || c == '\n' || (quote != "" && c == quote[0]):
+			return i
+		case c == '\\' && i+1 < len(s):
+			if strings.HasPrefix(s[i:], `\r\n`) || (escapedLines && s[i+1] == 'n') {
+				return i
+			}
+			if quote != "" {
+				i++
+			}
+		}
+	}
+	return len(s)
+}
+
 // headerValue handles "Name: value" lines, as captured or pasted into text.
 func (r *exportRedactor) headerValue(m []string, rest string) (int, string) {
 	prefix, name := m[1], strings.ToLower(m[2])
@@ -375,19 +590,12 @@ func (r *exportRedactor) headerValue(m []string, rest string) (int, string) {
 	if !sensitiveName(name) && !strings.HasSuffix(name, "-key") {
 		return 0, ""
 	}
-	end := strings.IndexAny(rest, "\r\n")
-	if end < 0 {
-		end = len(rest)
-	}
 	// Inside a quoted argument, such as curl -H '...', stop at the closing quote.
-	if strings.ContainsAny(prefix, "\"'`") && len(prefix) == 1 {
-		if i := closingQuote(rest[:end], prefix); i >= 0 {
-			end = i
-		}
+	quote := ""
+	if prefix == `"` || prefix == "'" || prefix == "`" {
+		quote = prefix
 	}
-	if i := strings.Index(rest[:end], `\r\n`); i >= 0 {
-		end = i
-	}
+	end := valueEnd(rest, quote, prefix == `\n`)
 	value := rest[:end]
 	lead := value[:len(value)-len(strings.TrimLeft(value, "* \t"))]
 	value = strings.TrimRight(value[len(lead):], " \t")
@@ -408,7 +616,7 @@ func (r *exportRedactor) headerValue(m []string, rest string) (int, string) {
 			attributes = ";" + attributes
 		}
 		return end, lead + r.cookiePair(first) + attributes
-	case strings.HasSuffix(name, "authorization"):
+	case strings.HasSuffix(name, "authorization"), strings.HasSuffix(name, "authentication"):
 		scheme, credential, ok := strings.Cut(value, " ")
 		if ok && len(scheme) <= 16 {
 			if decoded, isBasic := decodeBasic(credential); isBasic && strings.EqualFold(scheme, "basic") {
@@ -431,13 +639,21 @@ func (r *exportRedactor) cookiePair(pair string) string {
 	if !ok || strings.TrimSpace(value) == "" {
 		return pair
 	}
-	return name + "=" + r.hide(strings.Trim(value, `" `))
+	return name + "=" + r.hide(strings.Trim(value, "\" `"))
 }
 
 // quotedKeyValue handles JSON and similar "name": value text, also when the
 // quotes are themselves escaped inside another string.
 func (r *exportRedactor) quotedKeyValue(m []string, rest string) (int, string) {
-	if !sensitiveName(m[1]) || rest == "" {
+	if !sensitiveName(m[1]) {
+		return 0, ""
+	}
+	return r.memberValue(m, rest)
+}
+
+// memberValue hides the value at the start of rest.
+func (r *exportRedactor) memberValue(_ []string, rest string) (int, string) {
+	if rest == "" {
 		return 0, ""
 	}
 	slashes := len(rest) - len(strings.TrimLeft(rest, `\`))
@@ -475,6 +691,12 @@ func (r *exportRedactor) pairValue(m []string, rest string) (int, string) {
 		if end == 0 {
 			return 0, ""
 		}
+		// In <add key="ApiKey" value="x"/> the key names the setting.
+		after := rest[min(len(rest), 2+end):]
+		if strings.EqualFold(m[1], "key") && (sensitiveName(rest[1:1+end]) ||
+			strings.HasPrefix(strings.TrimLeft(after[:min(len(after), 16)], " \t"), "value=")) {
+			return 0, ""
+		}
 		return 1 + end, q + r.hide(rest[1:1+end])
 	}
 	end := strings.IndexAny(rest, "& \t\r\n\"'<>`\\")
@@ -501,7 +723,7 @@ func (r *exportRedactor) pairValue(m []string, rest string) (int, string) {
 func (r *exportRedactor) labelValue(_ []string, rest string) (int, string) {
 	lead := rest[:len(rest)-len(strings.TrimLeft(rest, "*_ \t"))]
 	value := rest[len(lead):]
-	if value == "" {
+	if value == "" || strings.HasPrefix(value, "[REDACTED") {
 		return 0, ""
 	}
 	if q := value[:1]; q == `"` || q == "'" || q == "`" {
@@ -516,7 +738,7 @@ func (r *exportRedactor) labelValue(_ []string, rest string) (int, string) {
 		end = len(value)
 	}
 	word := strings.TrimRight(value[:end], ".,;:)]}*_")
-	if word == "" || strings.HasPrefix(word, "[REDACTED") {
+	if word == "" {
 		return 0, ""
 	}
 	// A short plain word is as likely to be prose as a secret: remove it here only.
@@ -583,8 +805,14 @@ func (r *exportRedactor) jsonBody(body string) (string, bool) {
 	walk = func(v any, secret bool) any {
 		switch value := v.(type) {
 		case map[string]any:
+			// {"name": "password", "value": "x"}
+			named := false
+			for _, key := range []string{"name", "key", "header", "field"} {
+				name, ok := value[key].(string)
+				named = named || (ok && sensitiveName(name))
+			}
 			for key, item := range value {
-				value[key] = walk(item, secret || sensitiveName(key))
+				value[key] = walk(item, secret || sensitiveName(key) || (named && key == "value"))
 			}
 		case []any:
 			for i, item := range value {
@@ -625,11 +853,12 @@ func (r *exportRedactor) body(text string) string {
 	return r.text(text)
 }
 
-// scanFindings records the secrets in the findings and in their evidence, whose
-// bodies must already be staged in stageDir.
-func (r *exportRedactor) scanFindings(fs []*db.DBFinding, stageDir string) error {
-	store := evidence.New(nil, nil, stageDir)
+// scanFindings records the secrets in the findings and in their evidence.
+func (r *exportRedactor) scanFindings(fs []*db.DBFinding) error {
 	for _, f := range fs {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
 		for _, field := range []string{f.Name, f.VulnClass, f.Summary, f.Evidence, f.Report, f.Remark, f.TaskDescription} {
 			r.scan(field)
 		}
@@ -638,7 +867,7 @@ func (r *exportRedactor) scanFindings(fs []*db.DBFinding, stageDir string) error
 				r.scan(field)
 			}
 			for _, side := range []string{"request", "response"} {
-				if err := r.scanBody(store, b.Snapshot, side); err != nil {
+				if err := r.scanBody(b.Snapshot, side); err != nil {
 					return err
 				}
 			}
@@ -649,7 +878,10 @@ func (r *exportRedactor) scanFindings(fs []*db.DBFinding, stageDir string) error
 
 // scanBody records the secrets of one captured body, as far as it can be read,
 // whether or not the body itself can be included.
-func (r *exportRedactor) scanBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string) error {
+func (r *exportRedactor) scanBody(snapshot db.TrafficEvidenceSnapshot, side string) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
 	hash, head := snapshot.ReqHash, snapshot.ReqHead
 	if side == "response" {
 		hash, head = snapshot.RespHash, snapshot.RespHead
@@ -658,9 +890,9 @@ func (r *exportRedactor) scanBody(store *evidence.Store, snapshot db.TrafficEvid
 	if r.scanned[key] {
 		return nil
 	}
-	data, _, err := readRedactableBody(store, snapshot, side)
-	if err != nil {
-		return err
+	data, omitted := readRedactableBody(r.store, snapshot, side)
+	if omitted == unreadableBody {
+		r.unreadable[hash] = true
 	}
 	text := string(data)
 	r.jsonBody(text)
@@ -670,22 +902,25 @@ func (r *exportRedactor) scanBody(store *evidence.Store, snapshot db.TrafficEvid
 	return nil
 }
 
+const unreadableBody = "could not be read: the stored copy is missing or damaged"
+
 // readRedactableBody returns the decoded bytes of one captured body and, when
 // they cannot be included in a redacted export, why not.
-func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string) (data []byte, omitted string, err error) {
+func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string) (data []byte, omitted string) {
 	head := snapshot.ReqHead
 	if side == "response" {
 		head = snapshot.RespHead
 	}
 	encoding := contentEncoding(head)
 	f, _, err := store.OpenBody(snapshot, side)
-	if err != nil {
-		return nil, "", err
+	var raw []byte
+	if err == nil {
+		defer f.Close()
+		raw, err = io.ReadAll(io.LimitReader(f, maxRedactBodyBytes+1))
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxRedactBodyBytes+1))
 	if err != nil {
-		return nil, "", err
+		log.Printf("[export] %s body of snapshot %s left out: %v", side, snapshot.ID, err)
+		return nil, unreadableBody
 	}
 	data = raw
 	if encoding != "" {
@@ -700,12 +935,12 @@ func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapsh
 		}
 	}
 	if len(raw) > maxRedactBodyBytes || len(data) > maxRedactBodyBytes {
-		return data[:min(len(data), maxRedactBodyBytes)], fmt.Sprintf("larger than %d bytes", maxRedactBodyBytes), nil
+		return data[:min(len(data), maxRedactBodyBytes)], fmt.Sprintf("larger than %d bytes", maxRedactBodyBytes)
 	}
 	if omitted == "" && !isText(data) {
 		omitted = "binary content"
 	}
-	return data, omitted, nil
+	return data, omitted
 }
 
 func contentEncoding(head string) string {
@@ -788,6 +1023,11 @@ func (r *exportRedactor) findings(fs []*db.DBFinding) []*db.DBFinding {
 		for j := range c.TrafficBindings {
 			b := &c.TrafficBindings[j]
 			b.Note = r.note(b.Note)
+			for _, side := range []struct{ name, hash string }{{"request", b.Snapshot.ReqHash}, {"response", b.Snapshot.RespHash}} {
+				if r.unreadable[side.hash] {
+					b.Note = strings.TrimSpace(b.Note + " [" + side.name + " body could not be read and was left out]")
+				}
+			}
 			for _, field := range []*string{&b.Snapshot.URL, &b.Snapshot.Method, &b.Snapshot.ContentType,
 				&b.Snapshot.SourceTrafficID, &b.Snapshot.ReqHead, &b.Snapshot.RespHead} {
 				*field = r.text(*field)

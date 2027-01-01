@@ -2472,16 +2472,17 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	defer os.RemoveAll(stage)
 	var red *exportRedactor
 	if q.Get("redact") != "false" {
-		red = newExportRedactor()
+		red = newExportRedactor(r.Context(), s.evidenceStore())
 	}
-	// Redaction reads the bodies too: text in any format can quote their secrets.
-	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip" || red != nil); err != nil {
+	// Only a raw ZIP copies bodies. Redaction reads the stored ones in place, so
+	// that one unreadable body is left out instead of failing the export.
+	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip" && red == nil); err != nil {
 		evidenceError(w, err)
 		return
 	}
 	// Scan before consolidation, which drops some of the member findings' text.
 	if red != nil {
-		if err = red.scanFindings(fs, stage); err != nil {
+		if err = red.scanFindings(fs); err != nil {
 			evidenceError(w, err)
 			return
 		}
@@ -2500,7 +2501,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	stamp := now.Format("20060102-150405") + "-raw"
 	if red != nil {
-		if err = red.scanFindings(fs, stage); err != nil {
+		if err = red.scanFindings(fs); err != nil {
 			evidenceError(w, err)
 			return
 		}

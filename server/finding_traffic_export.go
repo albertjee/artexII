@@ -152,10 +152,10 @@ func writeRedactedBinding(zw *zip.Writer, store *evidence.Store, prefix string, 
 	omitted := map[string]string{}
 	for _, side := range []string{"request", "response"} {
 		// b's heads are already redacted; the encoding header survives that.
-		data, reason, err := readRedactableBody(store, b.Snapshot, side)
-		if err != nil {
+		if err := red.ctx.Err(); err != nil {
 			return err
 		}
+		data, reason := readRedactableBody(red.store, b.Snapshot, side)
 		var text string
 		if reason == "" {
 			text = red.body(string(data))

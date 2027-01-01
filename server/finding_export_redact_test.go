@@ -6,8 +6,10 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/andybalholm/brotli"
@@ -95,6 +98,117 @@ func zipEntries(t *testing.T, raw []byte) map[string][]byte {
 	return out
 }
 
+// Forms that must each be caught with no other occurrence of the secret.
+var secretProbes = []struct{ name, in, secret, keep string }{
+	{"curl -b", `curl -b "laravel_session=probeCurlB11" http://KEEP/`, "probeCurlB11", "http://KEEP/"},
+	{"curl --cookie", `curl --cookie 'connect.sid=probeCookieOpt12' http://KEEP/`, "probeCookieOpt12", "http://KEEP/"},
+	{"mid-sentence authorization", "KEEP we sent Authorization: ApiKey probeApiKeyScheme13 to it", "probeApiKeyScheme13", "to it"},
+	{"mid-sentence authentication", "KEEP we sent Authentication: Token probeAuthnToken14 to it", "probeAuthnToken14", "to it"},
+	{"markdown table", "| Field | Value |\n|---|---|\n| Password | probeTable15 |\nKEEP", "probeTable15", "KEEP"},
+	{"markdown column", "| User | Password |\n|:--|--:|\n| KEEP | probeColumn25 |", "probeColumn25", "KEEP"},
+	{"bold cookie", "**Cookie**: laravel_session=probeBoldCookie16\nKEEP", "probeBoldCookie16", "KEEP"},
+	{"name value password", `KEEP {"name":"password","value":"probeNameValue17"}`, "probeNameValue17", "KEEP"},
+	{"name value header", `KEEP [{"name":"X-Api-Key","value":"probeHeaderPair18"}]`, "probeHeaderPair18", "X-Api-Key"},
+	{"value before name", `KEEP {"value": "probeReversed26", "name": "password"}`, "probeReversed26", "KEEP"},
+	{"config add key", `<add key="ApiKey" value="probeAddKey19"/>KEEP`, "probeAddKey19", `key="ApiKey"`},
+	{"connect.sid member", `KEEP {"connect.sid":"probeConnectSid20"}`, "probeConnectSid20", "KEEP"},
+	{"encoded json", "data=%7B%22password%22%3A%22probeEncJSON21%22%7D&x=KEEP", "probeEncJSON21", "x=KEEP"},
+	{"encoded query", "redirect=%2Fa%3Faccess_token%3DprobeEncQuery22&x=KEEP", "probeEncQuery22", "x=KEEP"},
+	{"twice encoded", "next=%252Fa%253Ftoken%253DprobeTwice23&x=KEEP", "probeTwice23", "x=KEEP"},
+	{"lowercase api key", "KEEP we sent Authorization: ApiKey probelowercasekey to it", "probelowercasekey", "to it"},
+	{"entry element", `<entry key="password">probeEntry27</entry>KEEP`, "probeEntry27", `key="password"`},
+	{"mid-sentence cookie", "KEEP the server got Cookie: laravel_session=probeMidCookie24; theme=1", "probeMidCookie24", "KEEP"},
+}
+
+func TestExportRedactorProbes(t *testing.T) {
+	for _, p := range secretProbes {
+		r := newExportRedactor(t.Context(), nil)
+		r.scan(p.in)
+		if got := r.note(p.in); strings.Contains(got, p.secret) || !strings.Contains(got, p.keep) {
+			t.Errorf("%s: got %q", p.name, got)
+		}
+	}
+}
+
+func TestExportRedactorMarksOnce(t *testing.T) {
+	for _, in := range []string{"Authorization: ApiKey markedonce99", "Authorization: Bearer marked.once99"} {
+		got := newExportRedactor(t.Context(), nil).text(in)
+		if strings.Count(got, "[REDACTED]") != 1 || strings.Contains(got, "[REDACTED]]") {
+			t.Errorf("%q: got %q", in, got)
+		}
+	}
+}
+
+// A crafted line must not make redaction take quadratic time.
+func TestExportRedactorIsLinear(t *testing.T) {
+	for _, unit := range []string{`\r\ncookie:\r\n`, `\ncookie:`, `"cookie:`, "token=[REDACTED", "| password ", `-b "a=`,
+		`{"name":"password",`, "%3D%22", "Authorization: ", "<add key=", "token:;"} {
+		in := strings.Repeat(unit, (1<<20)/len(unit))
+		start := time.Now()
+		newExportRedactor(t.Context(), nil).text(in)
+		if took := time.Since(start); took > 12*time.Second {
+			t.Errorf("%q: 1 MiB took %s", unit, took)
+		}
+	}
+}
+
+func TestRedactedExportStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := newExportRedactor(ctx, nil).scanFindings([]*db.DBFinding{{Name: "x"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// One lost or damaged body must not stop the rest of a redacted export.
+func TestRedactedExportOmitsUnreadableBody(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	seedWireFlow(t, s, wireFlow{id: "damaged", url: "http://evidence.local/", reqHead: "POST / HTTP/1.1\n", req: []byte("request KEEP body"),
+		respHead: "HTTP 200\n", resp: []byte("response body")})
+	list, err := s.evidenceStore().Bind(t.Context(), f.FindingID, []db.TrafficRef{{TrafficID: "damaged", Role: "proof", Note: "KEEP-NOTE"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := list.Bindings[0].Snapshot
+	blob := func(hash string) string { return filepath.Join(s.m.dir, "evidence", "blobs", hash[:2], hash+".bin") }
+	if err := os.Remove(blob(snap.ReqHash)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blob(snap.RespHash), []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("/api/exploration/findings/export?scope=selected&ids=%d&format=", f.FindingID)
+	for _, format := range []string{"md-single", "json", "csv", "md-zip"} {
+		w := req("GET", base+format, "")
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", format, w.Code, w.Body)
+		}
+		if format == "md-single" || format == "json" {
+			for _, note := range []string{"request body could not be read", "response body could not be read"} {
+				if !strings.Contains(w.Body.String(), note) {
+					t.Errorf("%s does not say %q", format, note)
+				}
+			}
+		}
+		if format == "md-zip" {
+			entries := zipEntries(t, w.Body.Bytes())
+			prefix := fmt.Sprintf("evidence/%d/%d/", f.FindingID, list.Bindings[0].ID)
+			for _, name := range []string{"request.http", "response.http"} {
+				if !bytes.Contains(entries[prefix+name], []byte("body omitted")) {
+					t.Errorf("%s: %q", name, entries[prefix+name])
+				}
+			}
+			if !bytes.Contains(entries[prefix+"manifest.json"], []byte("omitted_bodies\":{\"request\":")) {
+				t.Errorf("manifest: %s", entries[prefix+"manifest.json"])
+			}
+		}
+	}
+	if w := req("GET", base+"md-zip&redact=false", ""); w.Code < 400 {
+		t.Fatal("raw export of damaged evidence must still fail", w.Code)
+	}
+}
+
 func TestExportRedactorText(t *testing.T) {
 	for name, c := range map[string]struct{ in, secret, keep string }{
 		"raw curl data":     {"curl -d 'password=Admin#123;x' http://KEEP/", "#123;x", "http://KEEP/"},
@@ -123,13 +237,13 @@ func TestExportRedactorText(t *testing.T) {
 		"short password":    {"user=KEEP&password=ab1", "ab1", "user=KEEP"},
 		"set-cookie attr":   {"Set-Cookie: id=setValue123; Domain=KEEP.local", "setValue123", "Domain=KEEP.local"},
 	} {
-		got := newExportRedactor().text(c.in)
+		got := newExportRedactor(t.Context(), nil).text(c.in)
 		if strings.Contains(got, c.secret) || !strings.Contains(got, c.keep) {
 			t.Errorf("%s: got %q", name, got)
 		}
 	}
 	// Ordinary content is not mistaken for a secret or a screenshot.
-	r := newExportRedactor()
+	r := newExportRedactor(t.Context(), nil)
 	in := `{"key":"status","status":"ok"} <img src=x onerror=alert(1)> Basic authentication, token: validation of validation`
 	got := r.note(in)
 	// The word after a mid-line label goes, but is not then removed everywhere.
@@ -223,6 +337,15 @@ func TestRedactedFindingExportRemovesPlantedSecrets(t *testing.T) {
 		respHead: "HTTP 200\n",
 		resp:     []byte("ok"),
 	})
+	// The same kinds of forms, as captured traffic.
+	flows = append(flows, wireFlow{
+		id:       "pairs",
+		url:      "http://evidence.local/pairs",
+		reqHead:  "POST /pairs HTTP/1.1\nContent-Type: application/json\n",
+		req:      []byte(`{"headers":[{"name":"X-Api-Key","value":"probeBodyPair31"}],"state":"%7B%22password%22%3A%22probeBodyEnc32%22%7D"}`),
+		respHead: "HTTP 302\nLocation: /cb?redirect=%2Fa%3Faccess_token%3DprobeLocation34\n",
+		resp:     []byte(`<configuration><add key="ApiKey" value="probeBodyXML33"/></configuration>`),
+	})
 	var refs []db.TrafficRef
 	for _, flow := range flows {
 		seedWireFlow(t, s, flow)
@@ -248,6 +371,10 @@ func TestRedactedFindingExportRemovesPlantedSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var probeReport strings.Builder
+	for _, p := range secretProbes {
+		probeReport.WriteString(p.in + "\n\n")
+	}
 	update := func(id int64, name, summary, evidence, remark, report string) {
 		t.Helper()
 		if _, err := s.m.pg.Exec(`UPDATE findings SET name=$2,summary=$3,evidence=$4,remark=$5,report=$6 WHERE id=$1`, id, name, summary, evidence, remark, report); err != nil {
@@ -258,11 +385,15 @@ func TestRedactedFindingExportRemovesPlantedSecrets(t *testing.T) {
 		"KEEP-SUMMARY the key "+synQueryKey+" and "+synBinary+" were accepted",
 		"curl -H 'Authorization: Token "+synPasted+"' http://evidence.local/\nleaked "+synAWSKey,
 		"password: "+synRemark,
-		"KEEP-REPORT session "+synCookie+" basic "+synBasicPass+" raw "+synRawForm+"\n\n![shot]("+shot+")\n![step\none]("+shot+")\n")
+		"KEEP-REPORT session "+synCookie+" basic "+synBasicPass+" raw "+synRawForm+"\n\n![shot]("+shot+")\n![step\none]("+shot+")\n\n"+probeReport.String())
 	update(other.FindingID, "Replay of "+synBearer, "see title", "", "", "")
 
 	secrets := []string{synCookie, synSetCookie, synBearer, synBasic, synBasicPass, synAPIKey, synQueryKey, synFormPass, synShortPass,
 		synJSONPass, synNested, synMultipart, synXML, synPasted, synRemark, synAWSKey, synUserinfo, synBinary, synOversize, synSessionResp, synRawForm}
+	for _, p := range secretProbes {
+		secrets = append(secrets, p.secret)
+	}
+	secrets = append(secrets, "probeBodyPair31", "probeBodyEnc32", "probeBodyXML33", "probeLocation34")
 	assertClean := func(where, text string) {
 		t.Helper()
 		for _, secret := range secrets {

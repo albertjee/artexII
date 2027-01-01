@@ -20,6 +20,7 @@ var scriptInterpreter = regexp.MustCompile(`^(python[0-9.]*|bash|sh|zsh|fish|nod
 
 type scriptReference struct {
 	path, problem string
+	caution       string // attach the content, but not as complete evidence
 	direct        bool
 	inline        bool
 	generated     bool
@@ -421,7 +422,7 @@ func captureScriptReferences(workingDir, tool string, arguments json.RawMessage,
 	status := "complete"
 	total := 0
 	for _, ref := range refs {
-		key := ref.path + ref.problem
+		key := ref.path + ref.problem + ref.caution
 		if ref.inline {
 			hash := sha256.Sum256([]byte(ref.content))
 			key += fmt.Sprintf("%x", hash)
@@ -492,7 +493,11 @@ func captureScriptReferences(workingDir, tool string, arguments json.RawMessage,
 		hash := sha256.Sum256(content)
 		file.SHA256 = fmt.Sprintf("%x", hash)
 		file.Content = string(content)
-		file.Complete = true
+		file.Complete = ref.caution == ""
+		if ref.caution != "" {
+			file.ReadError = ref.caution
+			status = "incomplete"
+		}
 		total += len(content)
 		files = append(files, file)
 	}
@@ -502,6 +507,11 @@ func captureScriptReferences(workingDir, tool string, arguments json.RawMessage,
 	return files, status
 }
 func readScript(path string) ([]byte, error) {
+	// Opening a network path sends the Windows sign-in to a host the command
+	// chose, and review runs before approval.
+	if runtime.GOOS == "windows" && len(path) > 1 && os.IsPathSeparator(path[0]) && (os.IsPathSeparator(path[1]) || path[1] == '?') {
+		return nil, fmt.Errorf("a network or device path is not opened for review")
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err

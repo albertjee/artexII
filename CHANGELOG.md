@@ -1,4 +1,4 @@
-Rev 1.14 | 2027-01-01
+Rev 1.15 | 2027-01-01
 
 # Changelog
 
@@ -40,7 +40,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
-- **Windows approval review preserves literal PowerShell paths.** Script previews follow supported location changes and report incomplete evidence when the script or working directory cannot be determined. The existing approval policy applies to those incomplete previews.
+- **Windows approval review reads PowerShell commands as PowerShell does.** Script previews follow supported location changes. A script that cannot be determined is reported as incomplete evidence, and a script that an earlier program in the same command may have changed is shown with a warning. Network paths are never opened for a preview. The existing approval policy applies to incomplete previews.
 - Scan output can be ingested, and finding exports keep their screenshots, when the data directory is below a Windows junction.
 - An `artexII.bat --stop` that is closed or interrupted while it waits no longer keeps the launcher from restarting ARTEX later.
 - The isolated test runner fails when it cannot drop a database, and accepts `--database-prefix`. Several Windows tests no longer depend on leftovers from other tests or on timing.

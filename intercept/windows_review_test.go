@@ -92,7 +92,8 @@ func TestWindowsReviewUncertainLocationDiscardsStaleDirectory(t *testing.T) {
 				if script.Path == patternDecoy || strings.Contains(script.Content, patternDecoyContent) {
 					t.Fatalf("snapshot treated a provider pattern as a literal directory: %+v", script)
 				}
-				if script.Path == wantPath && script.Complete && script.Content == wantContent {
+				// The first script may have changed this one, so it is not complete.
+				if script.Path == wantPath && !script.Complete && script.Content == wantContent {
 					found = true
 				}
 			}
@@ -190,7 +191,7 @@ func TestWindowsReviewNestedPOSIXUsesNativeDirectory(t *testing.T) {
 func TestWindowsReviewPathResolution(t *testing.T) {
 	tests := []struct{ name, dir, operand, want string }{
 		{"drive absolute", `D:\old`, `C:\project\fixture.py`, `C:\project\fixture.py`},
-		{"UNC absolute", `D:\old`, `\\server\share\fixture.py`, `\\server\share\fixture.py`},
+		{"UNC absolute", `D:\old`, `\\server\share\fixture.py`, ""},
 		{"drive-relative name", `D:\old`, `C:fixture.py`, ""},
 		{"drive-relative bare drive", `D:\old`, `C:`, ""},
 		{"drive root", `C:\old`, `\project\fixture.py`, `C:\project\fixture.py`},

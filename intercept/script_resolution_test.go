@@ -35,6 +35,7 @@ func TestScriptResolutionLiteralConstantsAndInterpreterModes(t *testing.T) {
 		{"constant_interpreter", `C='python3'; $C ./check.py`, "complete"},
 		{"constant_script_entry", `C='./check.py'; $C`, "complete"},
 		{"constant_path", "D=" + posixFixturePath(dir) + `; python3 "$D/check.py"`, "complete"},
+		{"unquoted_constant_path", "D=" + posixFixturePath(dir) + `; python3 $D/check.py`, "complete"},
 		{"quoted_constant_path", `F='spaced name.py'; python3 "$F"`, "complete"},
 		{"escaped_path", `python3 spaced\ name.py`, "complete"},
 		{"quoted_brackets", `python3 'literal[1].py'`, "complete"},

@@ -17,22 +17,20 @@ func windowsReviewSeparator(b byte) bool {
 	return b == '\\' || b == '/'
 }
 
+// Network paths are not accepted: opening one contacts its server.
 func windowsReviewAbsolute(path string) bool {
-	if windowsReviewDrive(path) {
-		return len(path) >= 3 && windowsReviewSeparator(path[2])
-	}
-	if len(path) < 5 || !windowsReviewSeparator(path[0]) || !windowsReviewSeparator(path[1]) {
-		return false
-	}
-	server, sharePath, ok := strings.Cut(strings.ReplaceAll(path[2:], "/", "\\"), "\\")
-	share, _, _ := strings.Cut(sharePath, "\\")
-	return ok && server != "" && server != "." && server != ".." &&
-		share != "" && share != "." && share != ".."
+	return windowsReviewDrive(path) && len(path) >= 3 && windowsReviewSeparator(path[2])
 }
 
 func validWindowsReviewPath(path string) bool {
 	if windowsReviewDrive(path) {
 		path = path[2:]
+	}
+	// Windows APIs drop a trailing dot or space that PowerShell may keep.
+	for _, name := range strings.FieldsFunc(path, func(r rune) bool { return r == '\\' || r == '/' }) {
+		if name != "." && name != ".." && strings.TrimRight(name, ". ") != name {
+			return false
+		}
 	}
 	return strings.IndexFunc(path, func(r rune) bool {
 		return unicode.IsControl(r) || strings.ContainsRune("<>:\"|?*", r)

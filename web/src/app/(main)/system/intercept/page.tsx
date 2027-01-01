@@ -353,7 +353,7 @@ function JudgeCard() {
                 : ui("screen.f95ea7f4c063ee")}
           </span>
           <Switch
-            checked={cfg.enabled}
+            checked={!showUnset && cfg.enabled}
             disabled={loading}
             onCheckedChange={(v) => {
               setToggled(true);

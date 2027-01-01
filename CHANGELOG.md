@@ -1,4 +1,4 @@
-Rev 1.7 | 2026-12-31
+Rev 1.8 | 2026-12-31
 
 # Changelog
 
@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Security
 
 - **Tools no longer inherit ARTEX's whole environment.** Shells, command and script tools and stdio MCP servers get an allowlisted set of variables. Other variables, such as `JAVA_HOME` or `GITHUB_TOKEN`, are dropped and their names are logged at startup. To pass one to tools, put it in a `.env` file next to `config.json` and restart. ARTEX refuses to pass its database settings and model API keys from that file, including percent-encoded copies. It also refuses temp names and names that change how commands or modules are found or what runs before them, such as `PATH`, `PATHEXT`, `ComSpec`, `SystemRoot`, `windir`, `APPDATA`, `USERPROFILE`, `HOME`, `PSModulePath`, `PYTHONPATH`, `NODE_OPTIONS`, `BASH_ENV` and `LD_PRELOAD`.
+- **`ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` are no longer passed to tools when they contain a user name, password or query string.** The name is logged at startup. ARTEX itself still uses the value for a model profile that has no endpoint.
 - **On Windows, everything a tool starts ends when ARTEX exits or is killed,** including stdio MCP servers behind a `.cmd` shim.
 - **On Windows, the per-command memory and process limits are now enforced** for Bash tool commands (foreground and background) and custom command and script tools. Each command, with everything it starts, may commit 2048 MiB of memory (`ARTEX_TOOL_MEMORY_LIMIT_MB`) and run 256 processes at once (`ARTEX_TOOL_PIDS_LIMIT`). Set either variable in ARTEX's own environment (not the tools' `.env` file) to change it, or to `0` to turn that limit off. A command that the memory limit made fail says so.
 - **On Windows, only one ARTEX runs per data directory.** `artexII.bat` no longer replaces a running instance: a second start exits with code 76, and `artexII.bat --stop` stops it. When upgrading from an older build, close the old app and its launcher window yourself once.

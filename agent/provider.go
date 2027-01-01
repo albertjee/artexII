@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/toolenv"
 	"github.com/Autumn-27/artex/llmhttp"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
@@ -331,6 +332,14 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 		APIKey:     c.APIKey,
 		Model:      c.Model,
 		HTTPClient: client,
+	}
+	// With no endpoint Norma reads the environment, which may no longer hold it.
+	if lc.BaseURL == "" {
+		name := "OPENAI_BASE_URL"
+		if c.Format == llm.FormatAnthropic {
+			name = "ANTHROPIC_BASE_URL"
+		}
+		lc.BaseURL = toolenv.Withheld(name)
 	}
 	// The thinking on/off and effort fields are each passed through as-is (empty = that field is not sent). They are decoupled:
 	// send only thinking.type, only effort, both, or neither.

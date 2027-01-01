@@ -3,6 +3,7 @@ package toolenv
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,34 @@ func TestAllowed(t *testing.T) {
 	} {
 		if allowed(name) {
 			t.Errorf("%s would be kept", name)
+		}
+	}
+}
+
+// An endpoint with a user name, password or query string is not for tools.
+func TestPruneDropsEndpointsThatCarryCredentials(t *testing.T) {
+	for value, kept := range map[string]bool{
+		"https://gateway.test/v1":                true,
+		"https://user:zz-secret@gateway.test/v1": false,
+		"https://zz-secret@gateway.test":         false,
+		"https://gateway.test/v1?key=zz-secret":  false,
+		"user:zz-secret@gateway.test":            false,
+	} {
+		for _, name := range []string{"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"} {
+			before := os.Environ()
+			t.Setenv(name, value)
+			dropped := Prune()
+			_, ok := os.LookupEnv(name)
+			restoreEnv(before)
+			if ok != kept || slices.Contains(dropped, name) == kept {
+				t.Errorf("%s=%s: kept=%v, want %v (dropped %v)", name, value, ok, kept, dropped)
+			}
+			if !kept && Withheld(name) != value {
+				t.Errorf("%s: the server's own value was lost", name)
+			}
+			if strings.Contains(strings.Join(dropped, " "), "zz-secret") {
+				t.Errorf("dropped must list names only: %v", dropped)
+			}
 		}
 	}
 }

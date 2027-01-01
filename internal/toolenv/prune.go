@@ -37,6 +37,7 @@ var keepNames = upperSet(
 	"NORMA_DISABLE_RIPGREP", "NORMA_RIPGREP_NO_INSTALL",
 	"AGENT_CORE_DISABLE_INTERACTIVE_SHELL", "AGENT_CORE_DISABLE_BACKGROUND_TASKS",
 	// The LLM client falls back to these when a saved profile has no endpoint.
+	// Prune still removes one that carries credentials.
 	"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
 	// Set by the container image (Dockerfile.safe) for the tools in it.
 	"PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_MCP_EXECUTABLE_PATH", "NODE_PATH", "ARTEX_PUPPETEER_PATH",
@@ -63,15 +64,30 @@ func allowed(name string) bool {
 	})
 }
 
+// withheld holds the endpoints Prune removed for carrying credentials. It is
+// written once during startup.
+var withheld = map[string]string{}
+
+// Withheld returns the value of an endpoint variable that tools may not see, for
+// the server's own model client; "" when Prune did not remove it.
+func Withheld(name string) string { return withheld[name] }
+
 // Prune removes every variable outside the allowlist from the process
-// environment and returns the removed names, sorted. Values are never returned.
+// environment, and a model endpoint with a user name, password or query string.
+// It returns the removed names, sorted. Values are never returned.
 func Prune() []string {
 	var dropped []string
 	for _, kv := range os.Environ() {
 		// Windows lists per-drive directories as "=C:=...": the name is empty.
-		name, _, _ := strings.Cut(kv, "=")
-		if name == "" || allowed(name) {
+		name, value, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(name)
+		// "@" and "?" also catch forms that do not parse as a URL.
+		secret := (upper == "ANTHROPIC_BASE_URL" || upper == "OPENAI_BASE_URL") && strings.ContainsAny(value, "@?")
+		if name == "" || (allowed(name) && !secret) {
 			continue
+		}
+		if secret {
+			withheld[upper] = value
 		}
 		_ = os.Unsetenv(name)
 		dropped = append(dropped, name)

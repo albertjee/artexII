@@ -100,7 +100,7 @@ def main():
         start = [binary]
         stop = [binary, '-stop', '-data', data]
         if launcher:
-            start = [os.environ['COMSPEC'], '/d', '/v:off', '/c', 'artexII.bat']
+            start = [os.environ['COMSPEC'], '/d', '/v:off', '/c', '.\\artexII.bat']
             stop = [*start, '--stop', '-data', data]
         process = subprocess.Popen(
             [*start, *args], cwd=cwd if launcher else None,

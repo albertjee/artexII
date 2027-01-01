@@ -11,7 +11,9 @@ if (-not $bin) {
 $pgCtl = Join-Path $bin 'pg_ctl.exe'
 $psql = Join-Path $bin 'psql.exe'
 $previous = @{}
-foreach ($name in 'PGBIN','ARTEX_TEST_ADMIN_DSN','ARTEX_PG_DSN','NORMA_RIPGREP_NO_INSTALL','PYTHONUTF8','NEXT_TELEMETRY_DISABLED') {
+# Model credentials are cleared for the run so the smoke test never calls a provider.
+$modelVariables = 'ANTHROPIC_API_KEY','OPENAI_API_KEY','GEMINI_API_KEY','GOOGLE_API_KEY','ARTEX_LLM_PROVIDER','ARTEX_LLM_BASE_URL','ARTEX_LLM_MODEL'
+foreach ($name in @('PGBIN','PGDATA','ARTEX_CONFIG','ARTEX_TEST_ADMIN_DSN','ARTEX_PG_DSN','NORMA_RIPGREP_NO_INSTALL','PYTHONUTF8','NEXT_TELEMETRY_DISABLED') + $modelVariables) {
   $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
@@ -29,6 +31,10 @@ $started = $false
 Push-Location $repo
 try {
   $env:PGBIN = $bin
+  # The launcher must only ever see the disposable cluster and this environment.
+  $env:PGDATA = $cluster
+  Remove-Item Env:ARTEX_CONFIG -ErrorAction SilentlyContinue
+  foreach ($name in $modelVariables) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
   $env:PYTHONUTF8 = '1'
   $env:NORMA_RIPGREP_NO_INSTALL = '1'
   $env:NEXT_TELEMETRY_DISABLED = '1'
@@ -50,7 +56,8 @@ try {
     'TestPortableAndEncryptedBackupCredentials',
     'TestFindingTrafficAPIAndExport',
     'TestEvidenceBindingLifecycle',
-    'TestExecPython'
+    'TestExecPython',
+    'TestStdioMCPCloseStopsShimDescendants'
   )
   $cases = '^(' + ($required -join '|') + ')$'
   python ci/go-tests-isolated.py --package ./server --package ./evidence --test $cases --output artifacts/windows-go-tests

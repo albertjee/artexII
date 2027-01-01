@@ -4,6 +4,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -51,6 +53,61 @@ func TestWindowsDataLeaseSingleOwnerAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.close()
+}
+
+// A junction above the data directory, or as the data directory itself, must
+// start, reach the same lease as the real path and stop.
+func TestWindowsDataLeaseThroughJunction(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, data string // junction target and data directory, under the root
+	}{
+		{"above", "real", "link/data"},
+		{"as data directory", "real/data", "link"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			real, link := filepath.Join(root, "real", "data"), filepath.Join(root, "link")
+			target := filepath.Join(root, filepath.FromSlash(tc.target))
+			if err := os.MkdirAll(target, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("cmd", "/d", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+				t.Fatalf("create junction: %v: %s", err, out)
+			}
+			defer os.Remove(link)
+			dir := filepath.Join(root, filepath.FromSlash(tc.data))
+			lease, err := acquireDataLease(dir)
+			if err != nil {
+				t.Fatalf("start through a junction: %v", err)
+			}
+			defer func() {
+				if lease != nil {
+					lease.close()
+				}
+			}()
+			if _, err := acquireDataLease(real); !errors.Is(err, errDataInUse) {
+				t.Fatalf("the real path did not reach the same lease: %v", err)
+			}
+			requested := lease.stopRequests(t.Context())
+			confirmed := make(chan error, 1)
+			go func() { confirmed <- requestDataShutdown(dir, 3*time.Second) }()
+			select {
+			case <-requested:
+			case err := <-confirmed:
+				t.Fatalf("stop through a junction never reached the owner: %v", err)
+			}
+			select {
+			case err := <-confirmed:
+				t.Fatalf("shutdown was acknowledged while the directory was held: %v", err)
+			default:
+			}
+			lease.close()
+			lease = nil
+			if err := <-confirmed; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestWindowsDataLeaseStopDuringRestartGap(t *testing.T) {

@@ -24,14 +24,6 @@ type dataLease struct {
 	watchDone   chan struct{}
 }
 
-func canonicalDataDir(dir string) (string, error) {
-	path, err := filepath.Abs(dir)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(path)
-}
-
 // shutdownEventName identifies the directory itself rather than its spelling, so
 // a junction or drive alias reaches the same instance.
 func shutdownEventName(dir string) (*uint16, error) {
@@ -66,7 +58,9 @@ func acquireDataLease(dir string) (*dataLease, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	root, err := canonicalDataDir(dir)
+	// Not EvalSymlinks: it fails below a junction, and the system follows
+	// junctions itself when it opens the lease and reads the directory's identity.
+	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -133,11 +127,13 @@ func (l *dataLease) stopRequests(ctx context.Context) <-chan struct{} {
 }
 
 func requestDataShutdown(dir string, timeout time.Duration) error {
-	root, err := canonicalDataDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	root, err := filepath.Abs(dir)
 	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	// Persist the request before signaling. The batch launcher can be between

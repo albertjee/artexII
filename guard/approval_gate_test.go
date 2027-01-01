@@ -29,7 +29,8 @@ func gateDB(t *testing.T) *db.DB {
 	if err != nil {
 		t.Fatal("ARTEX_PG_DSN is not a URL")
 	}
-	name := "gate_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	// Prefixed with the DSN's database name, so the throwaway ones can be told apart.
+	name := strings.TrimPrefix(u.Path, "/") + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	u.Path = "/" + name
 	d, err := db.Open(u.String())
 	if err != nil {
@@ -300,8 +301,8 @@ func TestSavedScopeIsRespected(t *testing.T) {
 		{`["Bash"]`, "gate_http", true}, // no saved list ungates a custom tool
 		{`["Bash"]`, "Write", false},
 		{`["gate_http"]`, "gate_http", true},
-		{`[]`, "Bash", false},
-		{`[]`, "Monitor", false},
+		{`[]`, "Bash", true}, // a command tool cannot be unticked
+		{`[]`, "Monitor", true},
 		{`[]`, "mcp__srv__run", true}, // the UI cannot list MCP tools
 		{`[]`, "gate_http", true},
 	} {

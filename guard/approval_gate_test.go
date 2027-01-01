@@ -608,3 +608,25 @@ func TestEffectiveDefaultsAreReported(t *testing.T) {
 		t.Errorf("saved values must be reported as they are: %v %v", tools, err)
 	}
 }
+
+// A person or model cannot judge a request without its method and address.
+// Configured header values stay out of the review.
+func TestCustomHTTPRequestIsReviewed(t *testing.T) {
+	d := definitionDB(t)
+	addExecTool(t, d, "gate_web", "http",
+		`{"method":"post","url":"https://example.test/{path}","headers":{"Authorization":"Bearer CONFIGURED-SECRET"},"body":"id={path}"}`,
+		`{"type":"object","properties":{"path":{"type":"string","default":"admin"}}}`)
+	g, ic := newGate(t, d, map[string]string{"llm_judge_enabled": "false", "llm_judge_ask_timeout_seconds": "1"})
+	if held, blocked := gateCall(t, d, g, ic, "gate_web", `{}`, noAnswer); !held || !blocked {
+		t.Fatalf("held=%v blocked=%v, want both true", held, blocked)
+	}
+	_, input := latestApproval(t, d)
+	for _, want := range []string{"POST", "https://example.test/admin", "id=admin", "Authorization"} {
+		if !strings.Contains(input, want) {
+			t.Errorf("approval lacks %q: %s", want, input)
+		}
+	}
+	if strings.Contains(input, "CONFIGURED-SECRET") {
+		t.Error("approval contains a configured header value")
+	}
+}

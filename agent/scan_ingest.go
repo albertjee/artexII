@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -91,11 +92,12 @@ func (t *ToolSet) ingestScanOutput() actool.CoreTool {
 			if rawPath == "" {
 				return actool.Errorf("path is required"), nil
 			}
-			resolved, err := resolveScanFilePath(ctx, rawPath)
+			file, err := openScanFile(ctx, rawPath)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			data, err := readCappedFile(resolved, scanMaxFileBytes)
+			defer file.Close()
+			data, err := readCapped(file, scanMaxFileBytes)
 			if err != nil {
 				return actool.Errorf(fmt.Sprintf("read scan file: %v", err)), nil
 			}
@@ -119,15 +121,16 @@ func (t *ToolSet) ingestScanOutput() actool.CoreTool {
 		})
 }
 
-func resolveScanFilePath(ctx context.Context, rawPath string) (string, error) {
+// openScanFile opens rawPath, refusing anything that resolves outside the run's workspace.
+func openScanFile(ctx context.Context, rawPath string) (*os.File, error) {
 	ri := RunInfoFrom(ctx)
 	root := strings.TrimSpace(ri.WorkDir)
 	if root == "" {
-		return "", fmt.Errorf("workspace directory unavailable")
+		return nil, fmt.Errorf("workspace directory unavailable")
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	realRoot, err := filepath.EvalSymlinks(absRoot)
 	if err != nil {
@@ -139,26 +142,40 @@ func resolveScanFilePath(ctx context.Context, rawPath string) (string, error) {
 	}
 	absCand, err := filepath.Abs(cand)
 	if err != nil {
-		return "", err
-	}
-	realCand, err := filepath.EvalSymlinks(absCand)
-	if err != nil {
-		return "", fmt.Errorf("scan output file not found: %s", rawPath)
-	}
-	rel, err := filepath.Rel(realRoot, realCand)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q is outside workspace (%s)", rawPath, root)
-	}
-	return realCand, nil
-}
-
-func readCappedFile(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	outside := fmt.Errorf("path %q is outside workspace (%s)", rawPath, root)
+	notFound := fmt.Errorf("scan output file not found: %s", rawPath)
+	if realCand, err := filepath.EvalSymlinks(absCand); err == nil {
+		rel, err := filepath.Rel(realRoot, realCand)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, outside
+		}
+		return os.Open(realCand)
+	}
+	// EvalSymlinks fails for any path below a Windows junction. os.Root keeps the
+	// open itself inside the workspace and refuses links that lead out of it.
+	rel, err := filepath.Rel(absRoot, absCand)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, outside
+	}
+	dir, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return nil, notFound
+	}
+	defer dir.Close()
+	f, err := dir.Open(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot open %q inside workspace (%s): %w", rawPath, root, err)
+	}
+	return f, nil
+}
+
+func readCapped(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}

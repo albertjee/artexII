@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -94,7 +95,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	out := make([]chatAttachment, 0, len(files))
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || !filepath.IsLocal(name) {
 			continue
 		}
 		dest := uniqueUploadPath(dir, name)
@@ -112,17 +113,37 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 // so re-uploading the same filename never clobbers a prior attachment.
 func uniqueUploadPath(dir, name string) string {
 	dest := filepath.Join(dir, name)
-	if _, err := os.Stat(dest); os.IsNotExist(err) {
+	// Any error ends the search: a name Windows cannot hold never "exists".
+	if _, err := os.Stat(dest); err != nil {
 		return dest
 	}
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	for i := 1; ; i++ {
 		cand := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
+		if _, err := os.Stat(cand); err != nil {
 			return cand
 		}
 	}
+}
+
+// validateChatAttachmentPath ensures a client-supplied attachment path stays
+// strictly inside the session's uploads/ directory with no traversal, absolute
+// prefix, backslash, or symlink escape.
+func validateChatAttachmentPath(baseDir, raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" || strings.ContainsAny(p, "\x00\\") || strings.HasPrefix(p, "/") || filepath.IsAbs(p) {
+		return "", false
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || !strings.HasPrefix(clean, "uploads/") {
+		return "", false
+	}
+	// Reject any subdirectory traversal beyond uploads/<filename>.
+	if strings.Contains(strings.TrimPrefix(clean, "uploads/"), "/") {
+		return "", false
+	}
+	return agent.ResolveWorkspacePath(baseDir, filepath.FromSlash(clean))
 }
 
 // composeAgentMessage appends an attachment manifest to the user's message so the agent
@@ -133,11 +154,20 @@ func composeAgentMessage(msg string, atts []chatAttachment, baseDir string) stri
 	if len(atts) == 0 {
 		return msg
 	}
+	var valid []string
+	for _, a := range atts {
+		if abs, ok := validateChatAttachmentPath(baseDir, a.Path); ok {
+			valid = append(valid, fmt.Sprintf("\n- %s (%s)", abs, humanBytes(a.Size)))
+		}
+	}
+	if len(valid) == 0 {
+		return msg
+	}
 	var b strings.Builder
 	b.WriteString(msg)
 	b.WriteString("\n\n[User-uploaded attachments] (absolute paths; view with Read/Bash when needed):")
-	for _, a := range atts {
-		fmt.Fprintf(&b, "\n- %s (%s)", filepath.Join(baseDir, a.Path), humanBytes(a.Size))
+	for _, line := range valid {
+		b.WriteString(line)
 	}
 	return b.String()
 }

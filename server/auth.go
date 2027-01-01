@@ -3,16 +3,21 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -26,6 +31,10 @@ const (
 	jwtTTL         = 7 * 24 * time.Hour
 	keyChars       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
+	// Login rate-limit window and cap per client bucket (IPv4 /32 or IPv6 /64).
+	loginFailWindow = 5 * time.Minute
+	loginFailLimit  = 20
+
 	// The lower bound matches the frontend validation on the setup page: validating only
 	// in the frontend is no validation at all, since hitting the API directly bypasses
 	// it. The upper bound is bcrypt's hard limit: beyond 72 bytes GenerateFromPassword
@@ -34,6 +43,66 @@ const (
 	minPasswordRunes = 8
 	maxPasswordBytes = 72
 )
+
+// loginRateLimiter throttles failed login attempts per IPv4 /32 or IPv6 /64
+// prefix so brute-force attempts across a single IPv6 /64 allocation share one
+// bucket. Successful login resets the caller's bucket.
+type loginRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string][]time.Time
+}
+
+func (l *loginRateLimiter) bucketKey(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
+// attempt counts one login attempt and reports whether it is within the limit.
+// Checking and counting are one step, so attempts sent together cannot all pass.
+func (l *loginRateLimiter) attempt(remoteAddr string, now time.Time) bool {
+	key := l.bucketKey(remoteAddr)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = map[string][]time.Time{}
+	}
+	cutoff := now.Add(-loginFailWindow)
+	if len(l.buckets) > 4096 {
+		for k, v := range l.buckets {
+			if len(v) == 0 || !v[len(v)-1].After(cutoff) {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	kept := slices.DeleteFunc(l.buckets[key], func(ts time.Time) bool { return !ts.After(cutoff) })
+	within := len(kept) < loginFailLimit
+	if within {
+		kept = append(kept, now)
+	}
+	l.buckets[key] = kept
+	return within
+}
+
+func (l *loginRateLimiter) reset(remoteAddr string) {
+	if l == nil {
+		return
+	}
+	key := l.bucketKey(remoteAddr)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.buckets, key)
+}
 
 // errDataSourceUnavailable is the uniform reply when a password-related read fails.
 // These handlers must never treat "could not read" as "not set": authInit once let
@@ -167,7 +236,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			return
 		}
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/basic-auth/check" {
+		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" || p == "/api/basic-auth/check" {
 			h.ServeHTTP(w, r)
 			return
 		}
@@ -230,7 +299,10 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	} else if cookie, err := r.Cookie(adminCookie); err == nil && cookie.Value == extractToken(r) {
 		adminCookieResponse(w, r, cookie.Value)
 	}
-	writeJSON(w, 200, map[string]any{"initialized": hash != "", "authenticated": authenticated})
+	writeJSON(w, 200, map[string]any{
+		"initialized": hash != "", "authenticated": authenticated,
+		"setup_token_required": hash == "" && s.setupToken != "",
+	})
 }
 
 // POST /api/auth/init — sets the password for the first time; rejected if already set.
@@ -249,11 +321,25 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Password string `json:"password"`
+		Password   string `json:"password"`
+		SetupToken string `json:"setup_token"`
 	}
 	if err := decode(r, &req); err != nil || req.Password == "" {
 		writeProductError(w, 400, "password_required", "password must not be empty", nil)
 		return
+	}
+	// Optional first-run setup token guard (ARTEX_SETUP_TOKEN): when configured,
+	// claiming a fresh instance requires a constant-time match via setup_token
+	// or X-Setup-Token header.
+	if s.setupToken != "" {
+		supplied := strings.TrimSpace(req.SetupToken)
+		if supplied == "" {
+			supplied = strings.TrimSpace(r.Header.Get("X-Setup-Token"))
+		}
+		if subtle.ConstantTimeCompare([]byte(supplied), []byte(s.setupToken)) != 1 {
+			writeProductError(w, 403, "setup_token_invalid", "valid setup token is required to initialize this instance", nil)
+			return
+		}
 	}
 	if msg := validatePassword(req.Password); msg != "" {
 		code, params := passwordValidationCode(req.Password)
@@ -372,6 +458,11 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 400, "invalid_request", "malformed request", nil)
 		return
 	}
+	// Counted before the slow hash check; a correct password clears the count.
+	if !s.loginLimiter.attempt(r.RemoteAddr, time.Now()) {
+		writeProductError(w, 429, "too_many_requests", "too many failed login attempts; try again later", nil)
+		return
+	}
 	if req.Username != "ARTEX" {
 		writeProductError(w, 401, "invalid_credentials", "incorrect username or password", nil)
 		return
@@ -389,6 +480,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 401, "invalid_credentials", "incorrect username or password", nil)
 		return
 	}
+	s.loginLimiter.reset(r.RemoteAddr)
 	tok, err := signJWT(s.jwtKey, version)
 	if err != nil {
 		writeProductError(w, 500, "token_failed", "token generation failed", nil)

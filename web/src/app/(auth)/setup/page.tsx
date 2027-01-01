@@ -18,6 +18,8 @@ export default function SetupPage() {
   const router = useRouter();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [tokenRequired, setTokenRequired] = useState(false);
+  const [setupToken, setSetupToken] = useState("");
   const [error, setError] = useState<unknown>("");
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -29,8 +31,9 @@ export default function SetupPage() {
   useEffect(() => {
     api
       .authStatus()
-      .then(({ initialized }) => {
+      .then(({ initialized, setup_token_required }) => {
         if (initialized) router.replace("/login");
+        setTokenRequired(Boolean(setup_token_required));
       })
       .catch((err) => {
         setError(err);
@@ -52,7 +55,7 @@ export default function SetupPage() {
     setLoading(true);
     setError("");
     try {
-      await api.initPassword(password);
+      await api.initPassword(password, setupToken.trim());
       auth.clearLegacyStorage();
       router.replace("/function/tasks");
     } catch (err) {
@@ -97,6 +100,20 @@ export default function SetupPage() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+              {tokenRequired && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="setup-token">{t("auth.setupToken")}</Label>
+                  <Input
+                    id="setup-token"
+                    type="password"
+                    value={setupToken}
+                    onChange={(e) => setSetupToken(e.target.value)}
+                    placeholder={t("auth.setupTokenPlaceholder")}
+                    autoFocus
+                    autoComplete="off"
+                  />
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="password">{t("account.newPassword")}</Label>
                 <Input
@@ -105,7 +122,7 @@ export default function SetupPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={t("auth.minPlaceholder")}
-                  autoFocus
+                  autoFocus={!tokenRequired}
                   autoComplete="new-password"
                 />
               </div>
@@ -121,7 +138,7 @@ export default function SetupPage() {
                 />
               </div>
               {Boolean(error) && <p className="text-sm text-destructive">{localizedError(error, t)}</p>}
-              <Button type="submit" className="w-full" disabled={loading || !password || !confirm}>
+              <Button type="submit" className="w-full" disabled={loading || !password || !confirm || (tokenRequired && !setupToken.trim())}>
                 {loading ? t("auth.saving") : t("auth.setupAndLogin")}
               </Button>
             </form>

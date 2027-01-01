@@ -18,7 +18,7 @@ import (
 var SecretNames = []string{
 	"ARTEX_PG_DSN", "ARTEX_TEST_ADMIN_DSN", "POSTGRES_PASSWORD", "PGPASSWORD", "PGSSLPASSWORD",
 	"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-	"ARTEX_LLM_PROXY",
+	"ARTEX_LLM_PROXY", "ARTEX_SETUP_TOKEN",
 }
 
 // reservedNames are decided by ARTEX: it sets the temp directory for each run,

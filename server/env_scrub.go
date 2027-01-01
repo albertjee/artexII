@@ -10,6 +10,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/egress"
 	"github.com/Autumn-27/artex/internal/toolenv"
 	"github.com/jackc/pgx/v5"
 )
@@ -18,13 +19,26 @@ import (
 // back to when no saved profile is active.
 var envLLMConfig = agent.FromEnv
 
+// envSetupToken returns the optional first-run setup token. Like envLLMConfig it
+// is captured before the environment is pruned: an empty token turns the check off.
+var envSetupToken = func() string { return strings.TrimSpace(os.Getenv("ARTEX_SETUP_TOKEN")) }
+
+// captureStartupSettings keeps the settings that New still needs once the
+// environment is pruned.
+func captureStartupSettings() {
+	cfg, ok := agent.FromEnv()
+	envLLMConfig = func() (agent.Config, bool) { return cfg, ok }
+	token := envSetupToken()
+	envSetupToken = func() string { return token }
+	egress.Default() // reads ARTEX_NOISE_PROFILE on first use
+}
+
 // PrepareToolEnvironment reads the .env file that sits next to the config file,
 // for tool subprocesses only, and reduces the process environment to what those
 // may inherit. Call it after NewManager, which still needs the database
 // variables, and before New, which starts work that can launch tools.
 func PrepareToolEnvironment(m *Manager) {
-	cfg, ok := agent.FromEnv()
-	envLLMConfig = func() (agent.Config, bool) { return cfg, ok }
+	captureStartupSettings()
 	loadToolEnvFile(m, filepath.Join(filepath.Dir(config.Path()), ".env"))
 	if dropped := toolenv.Prune(); len(dropped) > 0 {
 		log.Printf("[env] not passed to tools: %s", strings.Join(dropped, ", "))

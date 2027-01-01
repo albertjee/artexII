@@ -66,6 +66,12 @@ func WithTaskContext(ctx context.Context, taskID, agentName string, emit func(db
 	return ctx
 }
 
+// TaskIDFromContext returns the task ID injected via WithTaskContext ("" if absent).
+func TaskIDFromContext(ctx context.Context) string {
+	info, _ := ctx.Value(taskInfoCtxKey).(taskCtxInfo)
+	return info.taskID
+}
+
 func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
 	if v, ok := ctx.Value(taskInfoCtxKey).(taskCtxInfo); ok {
 		return v.taskID, v.agentName
@@ -636,18 +642,28 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		return Decision{}, false
 	}
 	values := inputStrings(input)
+	// Decoding splits a command into its parts, so a part must never satisfy an
+	// allow rule for the whole.
+	decoded := append(slices.Clone(values), decodeShellInputs(toolName, input)...)
+	now := time.Now()
 	// Looked up once, and only if a scoped rule is reached.
 	command := sync.OnceValue(func() bool { return i.isCommandTool(toolName) })
 	for _, r := range rules {
-		if r.CommandOnly && !command() {
+		if !r.ActiveAt(now) || (r.CommandOnly && !command()) {
 			continue
 		}
 		if r.MatchType == "regex" && r.re == nil {
 			// What the rule would have stopped is unknown.
 			r.Action = "deny"
 			r.Message = "intercept rule [" + r.Name + "] has an invalid pattern; calls are denied until it is fixed or disabled"
-		} else if !ruleMatches(r, toolName, input, values) {
-			continue
+		} else {
+			candidates := decoded
+			if r.Action == "allow" {
+				candidates = values
+			}
+			if !ruleMatches(r, toolName, input, candidates) {
+				continue
+			}
 		}
 		msg := r.Message
 		if msg == "" {

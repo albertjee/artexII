@@ -961,8 +961,17 @@ func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapsh
 	if side == "response" {
 		head = snapshot.RespHead
 	}
+	raw, omitted := readStoredBody(store, snapshot, side)
+	if omitted != "" {
+		return nil, omitted
+	}
+	return redactableBody(raw, contentEncoding(head))
+}
+
+// readStoredBody returns the captured bytes of one body, at most one byte more
+// than the size limit, or why they cannot be read.
+func readStoredBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string) (raw []byte, omitted string) {
 	f, _, err := store.OpenBody(snapshot, side)
-	var raw []byte
 	if err == nil {
 		defer f.Close()
 		raw, err = io.ReadAll(io.LimitReader(f, maxRedactBodyBytes+1))
@@ -971,7 +980,7 @@ func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapsh
 		log.Printf("[export] %s body of snapshot %s left out: %v", side, snapshot.ID, err)
 		return nil, unreadableBody
 	}
-	return redactableBody(raw, contentEncoding(head))
+	return raw, ""
 }
 
 // redactableBody decodes a captured body and reports why it cannot be included

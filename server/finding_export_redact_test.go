@@ -497,6 +497,31 @@ func TestRedactedFindingExportRemovesPlantedSecrets(t *testing.T) {
 		}
 	}
 
+	// The PoC bundle follows the same rules.
+	bundleURL := fmt.Sprintf("/api/exploration/findings/%d/poc-bundle", f.FindingID)
+	for _, query := range []string{"", "?redact=0", "?format=zip"} {
+		w := req("GET", bundleURL+query, "")
+		if w.Code != 200 {
+			t.Fatal(query, w.Code, w.Body)
+		}
+		if query != "?format=zip" {
+			assertClean("PoC bundle"+query, w.Body.String())
+			if !strings.Contains(w.Body.String(), "KEEP-SUMMARY") || !strings.Contains(w.Body.String(), "KEEP-GZIP-MARKER") {
+				t.Errorf("PoC bundle%s lost ordinary text", query)
+			}
+			continue
+		}
+		if disp := w.Header().Get("Content-Disposition"); !strings.Contains(disp, "-redacted.zip") {
+			t.Errorf("PoC bundle is not labelled redacted: %s", disp)
+		}
+		for name, data := range zipEntries(t, w.Body.Bytes()) {
+			assertClean("PoC bundle "+name, string(data))
+		}
+	}
+	if w := req("GET", bundleURL+"?redact=false", ""); w.Code != 200 || !strings.Contains(w.Body.String(), synCookie) {
+		t.Error("the raw PoC bundle is not available on request")
+	}
+
 	// Raw stays available as an explicit choice, byte for byte.
 	w := req("GET", base+"md-zip&redact=false", "")
 	if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Disposition"), "-raw.zip") {

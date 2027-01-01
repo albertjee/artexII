@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // The matching/enforcement layer for asset intercept rules. asset_intercept.go only stores the rules; this file matches
@@ -41,6 +42,24 @@ func (r AssetInterceptRule) Reason() string {
 	return s
 }
 
+// ActiveAt reports whether the rule is enabled and has not expired at now.
+func (r AssetInterceptRule) ActiveAt(now time.Time) bool {
+	return r.Enabled && (r.ExpiresAt == nil || r.ExpiresAt.After(now))
+}
+
+// hasDomainEnding reports whether a name ends in the given domain, also when a
+// country code follows, as in .mil.br. The built-in .int and .mil rules need it, so
+// that they do not match db.internal or www.milan.it.
+func hasDomainEnding(name, ending string) bool {
+	name, _, _ = strings.Cut(strings.TrimSpace(name), ":") // without a port
+	name = strings.TrimSuffix(name, ".")
+	if strings.HasSuffix(name, ending) {
+		return true
+	}
+	country := len(name) - 3
+	return country > 0 && name[country] == '.' && strings.HasSuffix(name[:country], ending)
+}
+
 // matchOne reports whether a single enabled rule matches the given domain/IP/URL candidates, returning the specific value matched.
 func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) {
 	p := strings.TrimSpace(r.Pattern)
@@ -50,13 +69,14 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 	switch r.Kind {
 	case "exact_domain":
 		for _, d := range domains {
-			if strings.EqualFold(strings.TrimSpace(d), p) {
+			if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(d), "."), strings.TrimSuffix(p, ".")) {
 				return d, true
 			}
 		}
 	case "exact_ip":
+		want := net.ParseIP(p)
 		for _, ip := range ips {
-			if strings.TrimSpace(ip) == p {
+			if ip = strings.TrimSpace(ip); ip == p || want != nil && want.Equal(net.ParseIP(ip)) {
 				return ip, true
 			}
 		}
@@ -68,8 +88,12 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 		}
 	case "fuzzy_domain":
 		lp := strings.ToLower(p)
+		contains := strings.Contains
+		if r.Builtin && (lp == ".int" || lp == ".mil") {
+			contains = hasDomainEnding
+		}
 		for _, d := range domains {
-			if d != "" && strings.Contains(strings.ToLower(d), lp) {
+			if d != "" && contains(strings.ToLower(d), lp) {
 				return d, true
 			}
 		}
@@ -100,11 +124,12 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 	return "", false
 }
 
-// MatchAssetInterceptRules returns the first enabled rule that matches the given domain/IP/URL candidates, plus the specific value matched.
+// MatchAssetInterceptRules returns the first active rule that matches the given domain/IP/URL candidates, plus the specific value matched.
 // Used by insert_assets to match raw input (an assetInputItem not yet persisted).
 func MatchAssetInterceptRules(rules []AssetInterceptRule, domains, ips, urls []string) (AssetInterceptRule, string, bool) {
+	now := time.Now()
 	for _, r := range rules {
-		if !r.Enabled {
+		if !r.ActiveAt(now) {
 			continue
 		}
 		if v, ok := matchOne(r, domains, ips, urls); ok {
@@ -159,7 +184,8 @@ func (a *Asset) InterceptLabel() string {
 	return fmt.Sprintf("asset#%d[%s] %s", a.ID, a.Type, target)
 }
 
-// hasEnabledRule reports whether the rule set contains any enabled rule.
+// hasEnabledRule reports whether the rule set contains any enabled rule. An expired
+// one counts: the end of a temporary permission must not open the task to every host.
 func hasEnabledRule(rules []AssetInterceptRule) bool {
 	for _, r := range rules {
 		if r.Enabled {

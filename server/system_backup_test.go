@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,22 +21,32 @@ import (
 
 // scratchDSN points the configured server at a fresh database that is dropped
 // when the test ends, so restores never truncate the shared development DB.
-func scratchDSN(t *testing.T, base, name string) string {
+// The name starts with the configured database's own name.
+func scratchDSN(t *testing.T, base, label string) string {
 	t.Helper()
 	u, err := url.Parse(base)
 	if err != nil {
 		t.Skipf("unparseable DSN: %v", err)
 	}
+	name := strings.TrimPrefix(u.Path, "/") + "_" + label + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	u.Path = "/" + name
 	admin := *u
 	admin.Path = "/postgres"
 	t.Cleanup(func() {
 		conn, err := sql.Open("pgx", admin.String())
-		if err != nil {
-			return
+		if err == nil {
+			defer conn.Close()
+			// A non-superuser is refused FORCE while autovacuum is in the database.
+			for attempt := 0; attempt < 20; attempt++ {
+				if _, err = conn.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`); err == nil {
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
 		}
-		defer conn.Close()
-		_, _ = conn.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`)
+		if err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
 	})
 	return u.String()
 }
@@ -55,9 +66,8 @@ func TestBackupExportRestoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Skipf("no database config (%v)", err)
 	}
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	sourceDSN := scratchDSN(t, base, "artex_backup_src_"+suffix)
-	targetDSN := scratchDSN(t, base, "artex_backup_dst_"+suffix)
+	sourceDSN := scratchDSN(t, base, "bsrc")
+	targetDSN := scratchDSN(t, base, "bdst")
 
 	sourceDir, sourceSkills := t.TempDir(), t.TempDir()
 	t.Setenv("ARTEX_PG_DSN", sourceDSN)
@@ -295,9 +305,8 @@ func TestBackupRestoreWindowsPathsAndPausesUnpausedTasks(t *testing.T) {
 	if err != nil {
 		t.Skipf("no database config (%v)", err)
 	}
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	srcDSN := scratchDSN(t, base, "artex_backup_win_src_"+suffix)
-	dstDSN := scratchDSN(t, base, "artex_backup_win_dst_"+suffix)
+	srcDSN := scratchDSN(t, base, "wsrc")
+	dstDSN := scratchDSN(t, base, "wdst")
 
 	src, err := pgdb.Open(srcDSN)
 	if err != nil {
@@ -456,7 +465,7 @@ func TestPortableAndEncryptedBackupCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ARTEX_PG_DSN", scratchDSN(t, base, fmt.Sprintf("artex_backup_secret_%d", time.Now().UnixNano())))
+	t.Setenv("ARTEX_PG_DSN", scratchDSN(t, base, "bsec"))
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -567,7 +576,7 @@ func TestRestoreParksDefiniteDatabaseRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ARTEX_PG_DSN", scratchDSN(t, base, fmt.Sprintf("artex_restore_rollback_%d", time.Now().UnixNano())))
+	t.Setenv("ARTEX_PG_DSN", scratchDSN(t, base, "brb"))
 	dir := t.TempDir()
 	m, err := NewManager(dir, "")
 	if err != nil {

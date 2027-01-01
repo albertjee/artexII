@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/toolenv"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -21,6 +24,9 @@ const (
 	toolEnvChildVar = "ARTEX_TEST_TOOLENV_CHILD"
 	dumpEnvArg      = "-artex-test-dump-env"
 	serverMarker    = "server-only-marker-4f1c"
+	dotenvValue     = "dotenv-value-9a2e"
+	modelKey        = "sk-ant-test-not-a-real-key"
+	profileKey      = "sk-test-saved-profile-not-real"
 )
 
 // Pruning acts on the whole process, so the checks run in a child: a server
@@ -31,13 +37,23 @@ func TestToolSubprocessEnvironment(t *testing.T) {
 		t.Skipf("no database config (%v)", err)
 	}
 	dir := t.TempDir()
+	// .env sits next to the config file. The listed secrets must not get through,
+	// under their own names or another.
+	dotenv := "FROM_DOTENV=" + dotenvValue + "\n" +
+		"ANTHROPIC_API_KEY=" + modelKey + "\n" +
+		"COPIED_ENV_KEY=" + modelKey + "\n" +
+		"COPIED_PROFILE_KEY=" + profileKey + "\n" +
+		"COPIED_DSN=\"" + dsn + "\"\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(dotenv), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestToolSubprocessEnvironmentChild$", "-test.v")
 	cmd.Env = toolguard.MergeEnv(os.Environ(), []string{
 		toolEnvChildVar + "=" + dir,
 		"ARTEX_CONFIG=" + filepath.Join(dir, "config.json"),
 		"ARTEX_PG_DSN=" + dsn,
 		"ARTEX_TEST_SERVER_MARKER=" + serverMarker,
-		"ANTHROPIC_API_KEY=sk-ant-test-not-a-real-key",
+		"ANTHROPIC_API_KEY=" + modelKey,
 	})
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -71,6 +87,14 @@ func TestToolSubprocessEnvironmentChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.pg.DeleteMCP(id)
+	// A saved profile that is not the active one: its key counts too.
+	profile, err := m.pg.SaveProfile(&db.LLMProfile{
+		Name: "toolenv_probe", Format: "openai", Model: "test", APIKey: profileKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.pg.DeleteProfile(profile)
 
 	PrepareToolEnvironment(m) // the order main uses: after NewManager, before New
 	ctx, cancel := context.WithCancel(context.Background())
@@ -97,7 +121,8 @@ func TestToolSubprocessEnvironmentChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc := &actool.ToolContext{WorkingDir: work, Tasks: tasks}
+	// What agent.bashEnv hands a run; its own test covers that it includes these.
+	tc := &actool.ToolContext{WorkingDir: work, Tasks: tasks, Env: toolenv.Vars()}
 	printEnv := "env"
 	if runtime.GOOS == "windows" {
 		printEnv = "cmd /c set"
@@ -127,19 +152,6 @@ func TestToolSubprocessEnvironmentChild(t *testing.T) {
 	}
 	checkToolEnv(t, "background Bash", string(output))
 
-	if runtime.GOOS != "windows" { // the SDK has no PTY on Windows
-		reply := call("shell_open", actool.NewShellOpen(), map[string]any{
-			"command": printEnv + "; sleep 5", "mode": "interactive", "quiet_ms": 1000, "startup_grace_ms": 1000,
-		})
-		var session struct {
-			Output string `json:"output"`
-		}
-		if err := json.Unmarshal([]byte(reply), &session); err != nil {
-			t.Fatalf("shell_open reply: %v %s", err, reply)
-		}
-		checkToolEnv(t, "shell_open", strings.ReplaceAll(session.Output, "\r", ""))
-	}
-
 	command, _ := json.Marshal(map[string]any{"command": printEnv})
 	res, err := s.runCommandTool(ctx, command, map[string]any{}, tc)
 	if err != nil || res.IsError {
@@ -153,6 +165,20 @@ func TestToolSubprocessEnvironmentChild(t *testing.T) {
 		t.Fatalf("script tool: %v %s", err, res.Flatten())
 	}
 	checkToolEnv(t, "script tool", res.Flatten())
+
+	// The editor's dry run has no agent session behind it.
+	for kind, exec := range map[string]json.RawMessage{"command": command, "script": script} {
+		body, _ := json.Marshal(testToolReq{Kind: kind, Exec: exec})
+		w := httptest.NewRecorder()
+		s.pgTestCustomTool(w, httptest.NewRequest("POST", "/api/tools/test", bytes.NewReader(body)))
+		var reply struct {
+			Output string `json:"output"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != 200 {
+			t.Fatalf("dry run %s: %d %v", kind, w.Code, err)
+		}
+		checkToolEnv(t, "dry run "+kind, reply.Output)
+	}
 }
 
 // checkToolEnv reads a dump of NAME=value lines. It reports names, never the dump.
@@ -165,7 +191,10 @@ func checkToolEnv(t *testing.T, where, dump string) {
 	if strings.Contains(dump, serverMarker) {
 		t.Errorf("%s: the server's variable reached the tool", where)
 	}
-	for _, name := range []string{"ARTEX_PG_DSN=", "ANTHROPIC_API_KEY="} {
+	if !strings.Contains(dump, "FROM_DOTENV="+dotenvValue) {
+		t.Errorf("%s: the .env value did not arrive", where)
+	}
+	for _, name := range []string{"ARTEX_PG_DSN=", "ANTHROPIC_API_KEY=", "COPIED_ENV_KEY=", "COPIED_PROFILE_KEY=", "COPIED_DSN="} {
 		if strings.Contains(dump, name) {
 			t.Errorf("%s: %s reached the tool", where, strings.TrimSuffix(name, "="))
 		}

@@ -3,25 +3,102 @@ package server
 import (
 	"log"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/toolenv"
+	"github.com/jackc/pgx/v5"
 )
 
 // envLLMConfig is the LLM provider taken from the environment, which New falls
 // back to when no saved profile is active.
 var envLLMConfig = agent.FromEnv
 
-// PrepareToolEnvironment reduces the process environment to what tool
-// subprocesses may inherit. Call it after NewManager, which still needs the
-// database variables, and before New, which starts work that can launch tools.
+// PrepareToolEnvironment reads the .env file that sits next to the config file,
+// for tool subprocesses only, and reduces the process environment to what those
+// may inherit. Call it after NewManager, which still needs the database
+// variables, and before New, which starts work that can launch tools.
 func PrepareToolEnvironment(m *Manager) {
 	cfg, ok := agent.FromEnv()
 	envLLMConfig = func() (agent.Config, bool) { return cfg, ok }
+	loadToolEnvFile(m, filepath.Join(filepath.Dir(config.Path()), ".env"))
 	if dropped := toolenv.Prune(); len(dropped) > 0 {
 		log.Printf("[env] not passed to tools: %s", strings.Join(dropped, ", "))
 	}
+}
+
+// loadToolEnvFile loads path into toolenv. If the secrets to refuse cannot all
+// be read, nothing is loaded.
+func loadToolEnvFile(m *Manager, path string) {
+	secrets, err := toolSecrets(m)
+	if err != nil {
+		log.Printf("[env] %s not loaded: cannot read the saved LLM keys: %v", path, err)
+		return
+	}
+	refused, err := toolenv.Load(path, secrets)
+	if err != nil {
+		log.Printf("[env] %s not loaded: %v", path, err)
+		return
+	}
+	if len(refused) > 0 {
+		log.Printf("[env] %s, left out: %s", path, strings.Join(refused, ", "))
+	}
+	if n := len(toolenv.Vars()); n > 0 {
+		log.Printf("[env] %s: %d variables for tools", path, n)
+	}
+}
+
+// toolSecrets lists the values a .env file may not carry: the database password
+// and connection strings, and the model API keys.
+func toolSecrets(m *Manager) ([]string, error) {
+	var secrets []string
+	// add records a value and, for a URL, the password inside it.
+	add := func(value string) {
+		secrets = append(secrets, value)
+		if u, err := url.Parse(value); err == nil && u.User != nil {
+			password, _ := u.User.Password()
+			secrets = append(secrets, password)
+		}
+	}
+	for _, name := range toolenv.SecretNames {
+		value := os.Getenv(name)
+		if name == "ARTEX_LLM_PROXY" { // a proxy address is no secret, its password is
+			if u, err := url.Parse(value); err == nil && u.User != nil {
+				password, _ := u.User.Password()
+				secrets = append(secrets, password)
+			}
+			continue
+		}
+		add(value)
+	}
+	database := config.Load().Database
+	add(database.DSN)
+	add(database.Password)
+	if dsn, _, err := db.DSN(); err == nil {
+		add(dsn)
+		// Covers the key=value form and a password file.
+		if parsed, err := pgx.ParseConfig(dsn); err == nil {
+			add(parsed.Password)
+		}
+	}
+	profiles, err := m.pg.ListProfiles()
+	if err != nil {
+		return nil, err
+	}
+	for _, listed := range profiles { // the list carries no keys
+		profile, err := m.pg.ProfileByID(listed.ID)
+		if err != nil {
+			return nil, err
+		}
+		if profile != nil {
+			add(profile.APIKey)
+		}
+	}
+	return secrets, nil
 }
 
 // savedKeyAllowedForEndpoint reports whether a stored LLM API key saved for

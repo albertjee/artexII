@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/toolenv"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
@@ -218,10 +219,12 @@ func proxyEnv(proxyAddr, caCert string) []string {
 }
 
 // bashEnv is what an agent run adds to the environment of its Bash commands:
-// the proxy settings, and where tools that keep state of their own put it. The
-// caller appends the temp directory of the task or session.
+// the operator's .env variables first, so that everything after overrides them,
+// then the proxy settings, and where tools that keep state of their own put it.
+// The caller appends the temp directory of the task or session.
 func bashEnv(proxyAddr, caCert, runDir string) []string {
-	return append(proxyEnv(proxyAddr, caCert), toolStateEnv(runDir)...)
+	env := append(toolenv.Vars(), proxyEnv(proxyAddr, caCert)...)
+	return append(env, toolStateEnv(runDir)...)
 }
 
 // toolStateEnv points tools that keep a database between runs at the run

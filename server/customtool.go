@@ -21,6 +21,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/httpidentity"
+	"github.com/Autumn-27/artex/internal/toolenv"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -165,7 +166,8 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
+	// Run in the project dir with the .env variables, like a real call.
+	tc := &actool.ToolContext{WorkingDir: s.m.dir, Env: toolenv.Vars()}
 	var res actool.Result
 	switch req.Kind {
 	case "command":
@@ -433,7 +435,8 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 			extraEnv = append(extraEnv, "TOOL_"+strings.ToUpper(k)+"="+sv)
 		}
 	}
-	c.Env = toolguard.MergeEnv(os.Environ(), extraEnv) // session proxy + isolated temp dir + param env
+	// .env variables under the session proxy, isolated temp dir and param env
+	c.Env = toolguard.MergeEnv(toolguard.MergeEnv(os.Environ(), toolenv.Vars()), extraEnv)
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // params JSON goes on stdin
 	res := toolguard.Run(runCtx, toolguard.FromEnv(), c)

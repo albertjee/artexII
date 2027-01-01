@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -125,6 +126,25 @@ func uniqueUploadPath(dir, name string) string {
 	}
 }
 
+// validateChatAttachmentPath ensures a client-supplied attachment path stays
+// strictly inside the session's uploads/ directory with no traversal, absolute
+// prefix, backslash, or symlink escape.
+func validateChatAttachmentPath(baseDir, raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" || strings.ContainsAny(p, "\x00\\") || strings.HasPrefix(p, "/") || filepath.IsAbs(p) {
+		return "", false
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || !strings.HasPrefix(clean, "uploads/") {
+		return "", false
+	}
+	// Reject any subdirectory traversal beyond uploads/<filename>.
+	if strings.Contains(strings.TrimPrefix(clean, "uploads/"), "/") {
+		return "", false
+	}
+	return agent.ResolveWorkspacePath(baseDir, filepath.FromSlash(clean))
+}
+
 // composeAgentMessage appends an attachment manifest to the user's message so the agent
 // knows which files were uploaded and where to Read them. baseDir is the agent's working
 // dir (its CWD); we emit ABSOLUTE paths (baseDir + relative) so the agent can Read/Bash
@@ -133,11 +153,20 @@ func composeAgentMessage(msg string, atts []chatAttachment, baseDir string) stri
 	if len(atts) == 0 {
 		return msg
 	}
+	var valid []string
+	for _, a := range atts {
+		if abs, ok := validateChatAttachmentPath(baseDir, a.Path); ok {
+			valid = append(valid, fmt.Sprintf("\n- %s (%s)", abs, humanBytes(a.Size)))
+		}
+	}
+	if len(valid) == 0 {
+		return msg
+	}
 	var b strings.Builder
 	b.WriteString(msg)
 	b.WriteString("\n\n[User-uploaded attachments] (absolute paths; view with Read/Bash when needed):")
-	for _, a := range atts {
-		fmt.Fprintf(&b, "\n- %s (%s)", filepath.Join(baseDir, a.Path), humanBytes(a.Size))
+	for _, line := range valid {
+		b.WriteString(line)
 	}
 	return b.String()
 }

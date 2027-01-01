@@ -13,6 +13,8 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +40,7 @@ type Guard struct {
 	attrib      map[string]int // failure attribution counts (Observer / G5)
 	reg         *hook.Registry
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
+	taint       *Taint                 // tracks untrusted-content prompt-injection taint per task/session
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -48,11 +51,61 @@ func New() *Guard { return newGuard(nil) }
 func NewWithInterceptor(ic *intercept.Interceptor) *Guard { return newGuard(ic) }
 
 func newGuard(ic *intercept.Interceptor) *Guard {
-	g := &Guard{attrib: map[string]int{}, interceptor: ic}
+	g := &Guard{
+		attrib:      map[string]int{},
+		interceptor: ic,
+		taint:       NewTaint(15*time.Minute, 128),
+	}
 	g.reg = hook.NewRegistry().
 		On(hook.PreToolUse, g.preToolUse).
 		On(hook.PostToolUse, g.postToolUse)
 	return g
+}
+
+// Taint returns the untrusted-content taint tracker attached to this Guard.
+func (g *Guard) Taint() *Taint { return g.taint }
+
+func taintKey(ctx context.Context) string {
+	if tid := intercept.TaskIDFromContext(ctx); tid != "" {
+		return "task:" + tid
+	}
+	if cid := intercept.ConvIDFromContext(ctx); cid > 0 {
+		return "conv:" + strconv.FormatInt(cid, 10)
+	}
+	return "default"
+}
+
+// taintRuleName labels the approval that a prompt-injection signal asks for.
+const taintRuleName = "Untrusted content taint guard"
+
+// isUntrustedOutputTool reports whether a tool's result can carry text written
+// by a target or a third party.
+func (g *Guard) isUntrustedOutputTool(name string) bool {
+	switch name {
+	case "Bash", "Monitor", "shell_open", "shell_send", "shell_read", "TaskOutput", "Read", "Grep",
+		"WebFetch", "web_search", "deepseek_search", "deepseek_fetch", "traffic_get", "traffic_blob":
+		return true
+	}
+	return strings.HasPrefix(name, "mcp__") || g.needsVerdict(name)
+}
+
+// isTaintEscalatedTool reports whether a call needs a person while the task is
+// tainted: everything that never runs on its own, and file writes.
+func (g *Guard) isTaintEscalatedTool(name string) bool {
+	switch name {
+	case "Write", "Edit", "MultiEdit":
+		return true
+	}
+	return g.needsVerdict(name)
+}
+
+// needsVerdict covers command, custom, MCP, platform-change and active HTTP tools.
+func (g *Guard) needsVerdict(name string) bool {
+	if g.interceptor == nil {
+		return false
+	}
+	_, held := g.interceptor.HoldUnjudged(name)
+	return held
 }
 
 // Hooks returns the hook registry to attach to an agent session.
@@ -103,11 +156,24 @@ func unwrapDeferred(ev hook.Event) hook.Event {
 	return ev
 }
 
-// decide evaluates the rules, then the model judge, then the human-approval
-// fallback for command, MCP and custom HTTP tools. false means the call may run unreviewed.
+// decide evaluates the rules, then the prompt-injection taint of the task, then
+// the model judge, then the human-approval fallback for command, MCP and custom
+// HTTP tools. false means the call may run unreviewed.
 func (g *Guard) decide(ctx context.Context, name string, input, shown []byte) (intercept.Decision, bool) {
 	if dec, ok := g.interceptor.Match(name, input); ok {
 		return dec, true
+	}
+	if g.isTaintEscalatedTool(name) {
+		if active, reason := g.taint.Active(taintKey(ctx)); active {
+			return intercept.Decision{
+				RuleName:       taintRuleName,
+				Action:         "ask",
+				Message:        "Suspected prompt injection detected in earlier tool output (" + reason + "); confirm this call is intentional.",
+				TimeoutEnabled: true,
+				TimeoutSeconds: 300,
+				TimeoutAction:  "deny",
+			}, true
+		}
 	}
 	if dec, ok := g.interceptor.Judge(ctx, name, shown); ok {
 		return dec, true
@@ -164,6 +230,9 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 		if !g.interceptor.HandleAsk(ctx, convID, dec, ev.ToolName, ev.Input) {
 			return g.block(ev.ToolName, systemBlockMessage("human approval was not granted (user rejected or approval timed out)"), "")
 		}
+		if dec.RuleID == 0 && dec.RuleName == taintRuleName {
+			g.taint.Clear(taintKey(ctx))
+		}
 		return hook.Result{}
 	}
 	return hook.Result{}
@@ -188,10 +257,18 @@ func systemBlockMessage(reason string) string {
 
 var reBlocked = regexp.MustCompile(`(?i)\b(403|forbidden|waf|blocked|rate.?limit|429|captcha|denied)\b`)
 
-// postToolUse is the Observer failure-attribution hook (G5): it classifies tool
-// results into blocked / error / ok so the planner can change strategy instead
-// of giving up at a WAF.
-func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
+// postToolUse performs two passive checks:
+//  1. Observer failure-attribution (G5): classifies Bash results into blocked/error/ok.
+//  2. Untrusted-content prompt-injection scan: taints the task/session when tool
+//     output contains agent-directed prompt-injection instructions.
+func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
+	ev = unwrapDeferred(ev)
+	if g.isUntrustedOutputTool(ev.ToolName) && len(ev.Result) > 0 {
+		if assessment := ScanUntrustedJSON(ev.Result); assessment.Suspicious {
+			g.taint.Mark(taintKey(ctx), assessment.Reason)
+			g.record(ev.ToolName, "taint", assessment.Reason, "")
+		}
+	}
 	if ev.ToolName != "Bash" {
 		return hook.Result{}
 	}

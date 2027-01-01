@@ -13,7 +13,7 @@ $psql = Join-Path $bin 'psql.exe'
 $previous = @{}
 # Model credentials are cleared for the run so the smoke test never calls a provider.
 $modelVariables = 'ANTHROPIC_API_KEY','OPENAI_API_KEY','GEMINI_API_KEY','GOOGLE_API_KEY','ARTEX_LLM_PROVIDER','ARTEX_LLM_BASE_URL','ARTEX_LLM_MODEL'
-foreach ($name in @('PGBIN','PGDATA','ARTEX_CONFIG','ARTEX_TEST_ADMIN_DSN','ARTEX_PG_DSN','NORMA_RIPGREP_NO_INSTALL','PYTHONUTF8','NEXT_TELEMETRY_DISABLED') + $modelVariables) {
+foreach ($name in @('PGBIN','PGDATA','ARTEX_CONFIG','ARTEX_TEST_ADMIN_DSN','ARTEX_PG_DSN','NORMA_RIPGREP_NO_INSTALL','PYTHONUTF8','NEXT_TELEMETRY_DISABLED','PGCTL_EXE','PGLOG','READYHOST','READYPORT') + $modelVariables) {
   $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
@@ -31,6 +31,19 @@ $started = $false
 Push-Location $repo
 try {
   $env:PGBIN = $bin
+  # A failed database start must say why. The function exits, so it runs in a child.
+  $env:PGCTL_EXE = $pgCtl
+  $env:PGDATA = Join-Path $root 'missing'
+  $env:PGLOG = Join-Path $root 'missing.log'
+  $env:READYHOST = '127.0.0.1'
+  $env:READYPORT = $port
+  $ErrorActionPreference = 'Continue' # Windows PowerShell treats redirected stderr as an error
+  $output = (powershell -NoProfile -ExecutionPolicy Bypass -Command '. .\windows-postgres.ps1; Start-ArtexPostgres' 2>&1 |
+    ForEach-Object { "$_" }) -join "`n"
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($code -eq 0 -or $output -notmatch 'does not exist') { throw "Failed PostgreSQL start was not reported (exit $code)" }
+
   # The launcher must only ever see the disposable cluster and this environment.
   $env:PGDATA = $cluster
   Remove-Item Env:ARTEX_CONFIG -ErrorAction SilentlyContinue
@@ -48,6 +61,12 @@ try {
 
   go test -count=1 ./cmd/artex ./internal/toolguard -run '^TestWindows(DataLease|ToolJob)'
   Assert-Native 'Windows process and instance tests'
+  go test -count=1 ./internal/toolenv
+  Assert-Native 'Tool environment tests'
+  # These need no database; the package setup must still not find another one.
+  $env:ARTEX_PG_DSN = "postgres://qa@127.0.0.1:$port/postgres?sslmode=disable"
+  go test -count=1 ./agent ./server -run '^Test(BashEnvPutsDotEnvVariablesLowest|ProviderUsesEndpointWithheldFromTools|SavedKeyAllowedForEndpoint)$'
+  Assert-Native 'Environment handling tests'
   $required = @(
     'TestFreshRerunCommitsHistoryWithAdmission',
     'TestRecoverRerunTranscriptsOnBothSidesOfCommit',
@@ -116,4 +135,7 @@ try {
   foreach ($name in $previous.Keys) {
     [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
   }
+  # Last, once the server is stopped. Best effort, so it cannot hide a failure above.
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $root) { Write-Warning "Temporary folder left behind: $root" }
 }

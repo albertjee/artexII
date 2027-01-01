@@ -77,11 +77,23 @@ function Get-ArtexPostgresEndpoint {
 }
 
 # pg_ctl runs in its own hidden console, so console events sent to the launcher do
-# not reach the server. Reads PGCTL_EXE, PGDATA, PGLOG, READYHOST and READYPORT.
+# not reach the server. cmd writes pg_ctl's output to a file: redirecting it from
+# here would hand the server the launcher's handles, and a caller would wait on them.
+# Reads PGCTL_EXE, PGDATA, PGLOG, READYHOST and READYPORT.
 function Start-ArtexPostgres {
-  $arguments = '-D "{0}" -l "{1}" -o "-h {2} -p {3}" start' -f $env:PGDATA.TrimEnd('\'), $env:PGLOG, $env:READYHOST, $env:READYPORT
-  $process = Start-Process -FilePath $env:PGCTL_EXE -ArgumentList $arguments -WindowStyle Hidden -PassThru
+  $temp = [IO.Path]::GetTempPath()
+  # The server keeps its start's output file open, so older files are removed here.
+  Remove-Item -Path (Join-Path $temp 'artex-pgstart-*.out') -ErrorAction SilentlyContinue
+  $env:PGSTARTOUT = Join-Path $temp "artex-pgstart-$([guid]::NewGuid().ToString('N')).out"
+  $env:PGDATA = $env:PGDATA.TrimEnd('\')
+  # cmd expands these itself, so the paths are not quoted a second time.
+  $arguments = '/d /v:off /s /c ""%PGCTL_EXE%" -D "%PGDATA%" -l "%PGLOG%" -o "-h %READYHOST% -p %READYPORT%" start >"%PGSTARTOUT%" 2>&1"'
+  $process = Start-Process -FilePath $env:ComSpec -ArgumentList $arguments -WindowStyle Hidden -PassThru
   $null = $process.Handle # keeps ExitCode readable in Windows PowerShell
   $process.WaitForExit()
+  if ($process.ExitCode -ne 0 -and (Test-Path -LiteralPath $env:PGSTARTOUT)) {
+    [Console]::Error.Write((Get-Content -LiteralPath $env:PGSTARTOUT -Raw))
+  }
+  Remove-Item -LiteralPath $env:PGSTARTOUT -ErrorAction SilentlyContinue
   exit $process.ExitCode
 }

@@ -53,14 +53,13 @@ type exportRedactor struct {
 	store    *evidence.Store // where the bodies are read from
 	secrets  map[string]bool
 	replacer *strings.Replacer
-	words    map[string]bool // cookie values that read as ordinary words
 	scanned  map[string]bool // bodies already scanned
 	// unreadable holds the hashes of bodies whose stored copy is lost or damaged.
 	unreadable map[string]bool
 }
 
 func newExportRedactor(ctx context.Context, store *evidence.Store) *exportRedactor {
-	return &exportRedactor{ctx: ctx, store: store, secrets: map[string]bool{}, words: map[string]bool{}, scanned: map[string]bool{}, unreadable: map[string]bool{}}
+	return &exportRedactor{ctx: ctx, store: store, secrets: map[string]bool{}, scanned: map[string]bool{}, unreadable: map[string]bool{}}
 }
 
 // notSecrets are words that commonly follow a sensitive name without being the
@@ -73,7 +72,7 @@ var notSecrets = map[string]bool{
 
 func (r *exportRedactor) add(value string) {
 	value = strings.TrimSpace(value)
-	if len(value) < minGlobalSecretLen || strings.Contains(value, "[REDACTED") || notSecrets[strings.ToLower(value)] || r.words[value] || r.secrets[value] {
+	if len(value) < minGlobalSecretLen || strings.Contains(value, "[REDACTED") || notSecrets[strings.ToLower(value)] || r.secrets[value] {
 		return
 	}
 	r.secrets[value] = true

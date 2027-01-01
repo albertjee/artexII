@@ -11,6 +11,12 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
+// maxHARRedactedBytes bounds the decoded bodies one HAR export searches. It is a
+// variable for the test.
+var maxHARRedactedBytes = traffic.MaxHARExportBodyBytes
+
+const harLimitReached = "export size limit reached"
+
 func omittedBody(reason string) []byte {
 	return []byte("[body omitted from redacted export: " + reason + "]")
 }
@@ -35,17 +41,22 @@ func (r *exportRedactor) harExchanges(exchanges []*traffic.HARExchange) error {
 			raw  []byte
 		}{{e.ReqHead, e.ReqBody}, {e.RespHead, e.RespBody}} {
 			r.scan(side.head)
+			// Past the limit a body is neither decoded nor searched.
+			if total > maxHARRedactedBytes && len(side.raw) > 0 {
+				both[i].omitted = harLimitReached
+				continue
+			}
 			data, omitted := redactableBody(side.raw, contentEncoding(side.head))
 			text := string(data)
 			r.jsonBody(text)
 			r.formBody(text)
 			r.scan(text)
 			// Decoding can grow the bodies far past what was read.
-			if omitted == "" && total+len(data) > traffic.MaxHARExportBodyBytes {
-				omitted = "export size limit reached"
+			total += len(data)
+			if omitted == "" && total > maxHARRedactedBytes {
+				omitted = harLimitReached
 			}
 			if omitted == "" {
-				total += len(data)
 				both[i].data = data
 			}
 			both[i].omitted = omitted

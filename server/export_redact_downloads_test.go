@@ -137,6 +137,35 @@ func TestTrafficHARExportRedactsByDefault(t *testing.T) {
 	importHAR(t, harStore(t), w.Body.Bytes(), 3)
 }
 
+// Nothing is decoded or searched once the limit is reached, so a later body that
+// would still fit is left out as well.
+func TestTrafficHARExportStopsReadingBodiesAtTheLimit(t *testing.T) {
+	limit := maxHARRedactedBytes
+	maxHARRedactedBytes = 1000
+	t.Cleanup(func() { maxHARRedactedBytes = limit })
+
+	var exchanges []*traffic.HARExchange
+	for _, text := range []string{strings.Repeat("a ", 300), strings.Repeat("b ", 300), "lateBody"} {
+		var zipped bytes.Buffer
+		zw := gzip.NewWriter(&zipped)
+		_, _ = zw.Write([]byte(text))
+		_ = zw.Close()
+		exchanges = append(exchanges, &traffic.HARExchange{ReqHead: "GET / HTTP/1.1\n",
+			RespHead: "HTTP 200\nContent-Encoding: gzip\n", RespBody: zipped.Bytes()})
+	}
+	if err := newExportRedactor(t.Context(), nil).harExchanges(exchanges); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(exchanges[0].RespBody); !strings.HasPrefix(got, "a a ") {
+		t.Errorf("first body: %q", got)
+	}
+	for _, e := range exchanges[1:] {
+		if got := string(e.RespBody); got != "[body omitted from redacted export: export size limit reached]" {
+			t.Errorf("body past the limit: %.80q", got)
+		}
+	}
+}
+
 func TestTaskReportRedactsByDefault(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	finding, err := s.m.pg.GetFinding(f.FindingID)

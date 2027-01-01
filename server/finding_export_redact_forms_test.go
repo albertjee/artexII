@@ -31,6 +31,21 @@ func TestExportRedactorCommandPasswords(t *testing.T) {
 		{"nxc smb 10.0.0.5 -u admin -p 'probeNxc13!' --shares KEEP", "probeNxc13!", "--shares KEEP"},
 		{"netexec winrm host -u a -p probeNxc14 KEEP", "probeNxc14", "KEEP"},
 		{"crackmapexec smb host -u a -p password KEEP", "-p password", "KEEP"},
+		{"tool --password CorrectHorse 10.0.0.5", "CorrectHorse", "10.0.0.5"},
+		{"tool --password letmein appdb", "letmein", "appdb"},
+		{"DB_PASSWORD CorrectHorse appdb", "CorrectHorse", "appdb"},
+		{"mysql -u root -p'$ecret99x' KEEP", "ecret99x", "KEEP"},
+		{"mysql -u root -p\"$ecret98x!\" KEEP", "ecret98x", "KEEP"},
+		{"tool --password '#Pass97x' KEEP", "Pass97x", "KEEP"},
+		{"evil-winrm -i host -u a -p probeEvil19 KEEP", "probeEvil19", "KEEP"},
+		{"medusa -h host -u a -p probeMedusa20 KEEP", "probeMedusa20", "KEEP"},
+		{"smbmap -H host -u a -p probeSmbmap21 KEEP", "probeSmbmap21", "KEEP"},
+		{"certipy find -u a@d -p probeCertipy22 KEEP", "probeCertipy22", "KEEP"},
+		{"bloodhound-python -d KEEP -u a -p probeBlood23", "probeBlood23", "KEEP"},
+		{"cme smb host -u a -p probeCme24 KEEP", "probeCme24", "KEEP"},
+		{"name: DB_PASSWORD\nvalue: \"pa #ss99tail\" # KEEP", "ss99tail", "# KEEP"},
+		{"- name: DB_PASSWORD\n  value: |-\n    probeBlock25\n\n    probeBlock26\n- name: KEEP", "probeBlock2", "- name: KEEP"},
+		{"- name: DB_PASSWORD\n  value: >\n    probeFold27\n  other: KEEP", "probeFold27", "other: KEEP"},
 		{"- name: DB_PASSWORD\n  value: probeYaml15\n- name: KEEP", "probeYaml15", "- name: KEEP"},
 		{"env:\r\n  - name: \"API_TOKEN\"\r\n    value: \"probe yaml 16\"\r\nKEEP", "probe yaml 16", "KEEP"},
 		{"name: client-secret\nvalue: probe,Yaml 17 end\nKEEP", "Yaml 17 end", "KEEP"},
@@ -56,6 +71,7 @@ func TestExportRedactorKeepsOtherFlags(t *testing.T) {
 		"docker run --name mysql -p3306:3306 mysql",
 		"mysql found with nmap -p3306 10.0.0.5",
 		"mysql -u root -p appdb",
+		`{"command":"mysql -u root -p","timeout":30}`,
 		"mysql -h db -P 3306 -u root",
 		"hydra -L users.txt -P list.txt ssh://host",
 		"psql -h db -p 5432",
@@ -68,12 +84,22 @@ func TestExportRedactorKeepsOtherFlags(t *testing.T) {
 		"DB_PASSWORD is exposed to every container",
 		"DB_PASSWORD environment variable",
 		"tool --password $DB_PASSWORD --user app",
+		"tool --password \"$DB_PASSWORD\" --user app",
+		"tool --password \"${DB_PASSWORD}\" --user app",
 		"- name: LOG_LEVEL\n  value: debug",
 		"- name: DB_PASSWORD\n  valueFrom:\n    fieldRef: app",
 	} {
 		if got := redactText(t, in); got != in {
 			t.Errorf("%q: got %q", in, got)
 		}
+	}
+}
+
+// A target can set any word as a cookie, a real password included.
+func TestExportRedactorCookieEchoKeepsPasswordHidden(t *testing.T) {
+	got := redactText(t, "password=CorrectHorse&x=1\nSet-Cookie: last=CorrectHorse\nwelcome CorrectHorse KEEP")
+	if strings.Contains(got, "CorrectHorse") || !strings.Contains(got, "KEEP") {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -92,7 +118,6 @@ func TestExportRedactorCookieWordsStayElsewhere(t *testing.T) {
 		"we got Set-Cookie: sid=vulnerability back",
 		"we got Set-Cookie: a=b1; token=vulnerability back",
 		"curl -b 'sid=vulnerability' http://h/",
-		"Set-Cookie: sid=vulnerability\nquoted as session=vulnerability",
 	} {
 		for _, in := range []string{head + "\n\n" + prose, prose + "\n\n" + head} {
 			got := redactText(t, in)

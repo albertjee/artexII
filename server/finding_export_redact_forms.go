@@ -16,12 +16,21 @@ var (
 	// DB_PASSWORD X, as in a Dockerfile ENV line.
 	envPasswordRE = regexp.MustCompile(`\b[A-Z][A-Z0-9_]*_(?:PASSWORD|PASSWD|PASS|PWD)[ \t]+`)
 	// The programs whose -p is a password. For others it is mostly a port.
-	passwordToolRE = regexp.MustCompile("(?:^|[\\s\"'`/\\\\;|&(])(mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|sshpass|hydra|nxc|netexec|crackmapexec)(?:\\.exe)?[ \t]")
+	passwordToolRE = regexp.MustCompile("(?:^|[\\s\"'`/\\\\;|&(])(mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|sshpass|hydra|medusa|nxc|netexec|crackmapexec|cme|evil-winrm|smbmap|certipy|certipy-ad|bloodhound-python)(?:\\.exe)?[ \t]")
 	// One piece of a command line: blank space, a quoted part or a bare word.
 	commandPieceRE = regexp.MustCompile("^(?:(?:[ \t]|\\\\\r?\n)+|\"[^\"\n]*\"|'[^'\n]*'|[^\\s\"';|&`]+)")
+	shellVarRE     = regexp.MustCompile(`^\$(?:\{\w+\}|\w+)$`)
 	portMappingRE  = regexp.MustCompile(`^\d+:\d+(?:/(?:tcp|udp))?$`)
-	yamlNameRE     = regexp.MustCompile("(?m)^[ \t]*(?:-[ \t]+)?name:[ \t]*[\"']?([A-Za-z0-9_.-]+)[\"']?[ \t]*(?:#[^\n]*)?\r?\n[ \t]*value:[ \t]+")
+	yamlNameRE     = regexp.MustCompile("(?m)^[ \t]*(?:-[ \t]+)?name:[ \t]*[\"']?([A-Za-z0-9_.-]+)[\"']?[ \t]*(?:#[^\n]*)?\r?\n([ \t]*)value:[ \t]+")
 )
+
+// proseWords follow a password flag or variable name in a sentence about it.
+var proseWords = map[string]bool{"a": true, "an": true, "and": true, "argument": true, "are": true, "as": true, "at": true,
+	"be": true, "by": true, "can": true, "env": true, "environment": true, "field": true, "flag": true, "for": true,
+	"from": true, "has": true, "have": true, "if": true, "in": true, "is": true, "must": true, "not": true, "of": true,
+	"on": true, "option": true, "or": true, "parameter": true, "setting": true, "should": true, "that": true, "the": true,
+	"this": true, "to": true, "value": true, "var": true, "variable": true, "was": true, "were": true, "when": true,
+	"which": true, "will": true, "with": true}
 
 // maxCommandPieces bounds how far after a program name its -p is looked for.
 const maxCommandPieces = 64
@@ -54,7 +63,9 @@ func argument(rest string) (open, value string) {
 // and the next flag are not passwords.
 func (r *exportRedactor) hideArgument(rest string) (int, string) {
 	open, value := argument(rest)
-	if value == "" || strings.ContainsAny(value[:1], "-$<{=:#") || strings.HasPrefix(value, "[REDACTED") {
+	if value == "" || strings.HasPrefix(value, "[REDACTED") ||
+		(open == "" && strings.ContainsAny(value[:1], "-$<{=:#")) ||
+		(strings.HasSuffix(open, `"`) && shellVarRE.MatchString(value)) {
 		return 0, ""
 	}
 	// Punctuation ending a sentence is not part of the value elsewhere.
@@ -64,18 +75,14 @@ func (r *exportRedactor) hideArgument(rest string) (int, string) {
 	return len(open) + len(value), open + r.hideWord(value)
 }
 
-// namedPassword handles the value after a password flag or variable name. A
-// plain word followed by more words is a sentence, as in "DB_PASSWORD is unset".
+// namedPassword handles the value after a password flag or variable name, unless
+// the words read as a sentence, as in "DB_PASSWORD is unset".
 func (r *exportRedactor) namedPassword(m []string, rest string) (int, string) {
 	if strings.Contains(m[0], "--no-") {
 		return 0, ""
 	}
-	open, value := argument(rest)
-	if open == "" && strings.IndexFunc(value, func(c rune) bool { return !unicode.IsLetter(c) }) < 0 {
-		after := strings.TrimLeft(rest[len(value):], " \t")
-		if after != "" && !strings.ContainsAny(after[:1], "\r\n\"'`;|&<>)-\\") {
-			return 0, ""
-		}
+	if open, value := argument(rest); open == "" && proseWords[strings.ToLower(strings.TrimRight(value, ".,:)"))] {
+		return 0, ""
 	}
 	return r.hideArgument(rest)
 }
@@ -97,7 +104,9 @@ func (r *exportRedactor) commandPasswords(s string) string {
 					value = strings.TrimLeft(value, " \t")
 				}
 				start := at + len(rest) - len(value)
-				if start < last || value == "" || strings.ContainsAny(value[:1], " \t\r\n") {
+				// A quote before a separator closes the command, as in {"cmd":"mysql -p"}.
+				closing := value == `"` || len(value) > 1 && value[0] == '"' && strings.IndexByte(" ,}]\r\n", value[1]) >= 0
+				if start < last || closing || value == "" || strings.ContainsAny(value[:1], " \t\r\n") {
 					break
 				}
 				if _, v := argument(value); attached && portMappingRE.MatchString(v) {
@@ -132,19 +141,49 @@ func (r *exportRedactor) yamlValue(m []string, rest string) (int, string) {
 		return 0, ""
 	}
 	line, _, _ := strings.Cut(rest, "\n")
+	// Read a quoted value first: a "#" inside it does not start a comment.
+	if line != "" && (line[0] == '"' || line[0] == '\'') {
+		if end := closingQuote(line[1:], line[:1]); end > 0 {
+			return end + 2, line[:1] + r.hideWord(line[1:1+end]) + line[:1]
+		}
+	}
 	if comment := strings.Index(line, " #"); comment >= 0 {
 		line = line[:comment]
 	}
 	line = strings.TrimRight(line, " \t\r")
-	if line == "" || strings.HasPrefix(line, "[REDACTED") || strings.ContainsAny(line[:1], "|>") {
+	if line == "" || strings.HasPrefix(line, "[REDACTED") {
 		return 0, ""
 	}
-	if q := line[:1]; q == `"` || q == "'" {
-		if end := closingQuote(line[1:], q); end > 0 {
-			return end + 2, q + r.hideWord(line[1:1+end]) + q
-		}
+	if line[0] == '|' || line[0] == '>' {
+		return r.yamlBlock(rest, m[2])
 	}
 	return len(line), r.hideWord(line)
+}
+
+// yamlBlock hides the indented lines of a "value: |" or "value: >" block. rest
+// starts at the "|" or ">", and indent is that of the "value:" line.
+func (r *exportRedactor) yamlBlock(rest, indent string) (int, string) {
+	lines := strings.Split(rest, "\n")
+	end, length := 0, len(lines[0])
+	var content []string
+	for _, line := range lines[1:] {
+		length += 1 + len(line)
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, indent+" ") {
+			break
+		}
+		end = length - (len(line) - len(strings.TrimRight(line, "\r")))
+		content = append(content, strings.TrimSpace(line))
+	}
+	if len(content) == 0 || strings.HasPrefix(content[0], "[REDACTED") {
+		return 0, ""
+	}
+	if len(content) == 1 {
+		r.add(content[0])
+	}
+	return end, strings.TrimRight(lines[0], "\r") + "\n" + indent + "  " + redactedMark
 }
 
 // ordinaryWords reports whether v reads as text, such as a word, a phrase or a
@@ -194,12 +233,6 @@ func (r *exportRedactor) hideCookie(value string) string {
 	}
 	for _, form := range forms {
 		if ordinaryWords(strings.TrimSpace(form)) {
-			for _, f := range forms {
-				f = strings.TrimSpace(f)
-				r.words[f] = true
-				delete(r.secrets, f)
-			}
-			r.replacer = nil
 			return redactedMark
 		}
 	}

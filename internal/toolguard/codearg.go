@@ -50,9 +50,36 @@ func (s *splitter) end(sep string) {
 	}
 }
 
-// splitWords reads a command template as words, with quotes removed and each
-// placeholder replaced by its value.
-func splitWords(template string, params map[string]any) []word {
+// readLiteral reads the literal that the quote at the start of rest opens and returns
+// its text and length. escape is the character that escapes another inside it,
+// or 0. ok is false when the literal does not end.
+func readLiteral(rest string, set string, escape rune) (text string, size int, ok bool) {
+	var b strings.Builder
+	_, i := utf8.DecodeRuneInString(rest)
+	for i < len(rest) {
+		r, n := utf8.DecodeRuneInString(rest[i:])
+		i += n
+		switch {
+		case r == escape && i < len(rest):
+			r, n = utf8.DecodeRuneInString(rest[i:])
+			i += n
+		case strings.ContainsRune(set, r):
+			return b.String(), i, true
+		}
+		b.WriteRune(r)
+	}
+	return b.String(), i, false
+}
+
+// splitWords reads a command template as words, with quotes and escapes removed
+// and each placeholder replaced by its value. ok is false when a quote does not
+// end.
+func splitWords(template string, params map[string]any, windows bool) (words []word, ok bool) {
+	escape := '\\'
+	if windows {
+		escape = '`'
+	}
+	ok = true
 	var s splitter
 	names := make([]string, 0, len(params))
 	for name := range params {
@@ -83,22 +110,29 @@ next:
 		r, size := utf8.DecodeRuneInString(rest)
 		switch {
 		case strings.ContainsRune(singleQuotes+doubleQuotes, r):
+			set, inside := singleQuotes, rune(0)
+			switch {
+			case strings.ContainsRune(doubleQuotes, r):
+				set, inside = doubleQuotes, escape
+			case !windows && strings.HasSuffix(bare.String(), "$"):
+				inside = escape // bash $'...'
+			}
 			flush()
-			set := singleQuotes
-			if strings.ContainsRune(doubleQuotes, r) {
-				set = doubleQuotes
-			}
-			n := strings.IndexAny(rest[size:], set)
-			if n < 0 {
-				n = len(rest) - size
-			}
-			s.add(rest[size:size+n], set == doubleQuotes)
-			_, last := utf8.DecodeRuneInString(rest[size+n:])
-			size += n + last
+			text, n, closed := readLiteral(rest, set, inside)
+			s.add(text, set == doubleQuotes)
+			size, ok = n, ok && closed
 		case strings.HasPrefix(rest, "\\\n") || strings.HasPrefix(rest, "`\n") || strings.HasPrefix(rest, "`\r\n"):
 			flush()
 			s.end("")
 			size = strings.IndexByte(rest, '\n') + 1
+		case r == escape && len(rest) > size:
+			_, n := utf8.DecodeRuneInString(rest[size:])
+			bare.WriteString(rest[size : size+n])
+			size += n
+		case windows && !s.open && bare.Len() == 0 && strings.HasPrefix(rest, "<#"):
+			if size = strings.Index(rest, "#>") + 2; size < 2 {
+				size = len(rest)
+			}
 		case r == '#' && !s.open && bare.Len() == 0:
 			if size = strings.IndexByte(rest, '\n'); size < 0 {
 				size = len(rest)
@@ -129,7 +163,7 @@ next:
 	}
 	flush()
 	s.end("")
-	return s.words
+	return s.words, ok
 }
 
 // interpreter is how one language takes code on its command line.
@@ -144,31 +178,31 @@ type interpreter struct {
 var interpreters = []interpreter{
 	{
 		name:     regexp.MustCompile(`^(?:pythonw?[0-9.]*|pyw?)$`),
-		code:     regexp.MustCompile(`^-[bBdEhiIOPqRsSuvVx]*c(.*)$`),
+		code:     regexp.MustCompile(`(?s)^-[bBdEhiIOPqRsSuvVx]*c(.*)$`),
 		takesArg: []string{"-W", "-X", "--check-hash-based-pycs"},
 		script:   regexp.MustCompile(`^-[bBdEiIOPqRsSuvx]*m`),
 	},
 	{
 		name:     regexp.MustCompile(`^node(?:js)?$`),
-		code:     regexp.MustCompile(`^(?:-e|-p|-pe|--eval|--print)(=.*)?$`),
+		code:     regexp.MustCompile(`(?s)^(?:-e|-p|-pe|--eval|--print)(=.*)?$`),
 		takesArg: []string{"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file"},
 		more:     true,
 	},
 	{
 		name:     regexp.MustCompile(`^perl[0-9.]*$`),
-		code:     regexp.MustCompile(`^-[acnpstTuUwWXlf0-9]*[eE](.*)$`),
+		code:     regexp.MustCompile(`(?s)^-[acnpstTuUwWXlf0-9]*[eE](.*)$`),
 		takesArg: []string{"-I", "-M", "-m"},
 		more:     true,
 	},
 	{
 		name:     regexp.MustCompile(`^ruby[0-9.]*w?$`),
-		code:     regexp.MustCompile(`^-[adhlnpswvWy0-9]*e(.*)$`),
+		code:     regexp.MustCompile(`(?s)^-[adhlnpswvWy0-9]*e(.*)$`),
 		takesArg: []string{"-I", "-r", "-C", "-E", "--encoding"},
 		more:     true,
 	},
 	{
 		name:     regexp.MustCompile(`^php[0-9.]*$`),
-		code:     regexp.MustCompile(`^(?:-r|-B|-R|-E|--run|--process-begin|--process-code|--process-end)(.*)$`),
+		code:     regexp.MustCompile(`(?s)^(?:-r|-B|-R|-E|--run|--process-begin|--process-code|--process-end)(.*)$`),
 		takesArg: []string{"-d", "-c", "-z", "-t", "-S"},
 		script:   regexp.MustCompile(`^-f`),
 		more:     true,
@@ -176,8 +210,8 @@ var interpreters = []interpreter{
 }
 
 var (
-	assignment = regexp.MustCompile(`^\$?(?:env:)?([A-Za-z_]\w*)(\+?=.*)?$`)
-	redirect   = regexp.MustCompile(`^[0-9]?(?:>>?|<)(.*)$`)
+	assignment = regexp.MustCompile(`(?s)^\$?(?:env:)?([A-Za-z_]\w*)(\+?=.*)?$`)
+	redirect   = regexp.MustCompile(`(?s)^[0-9]?(?:>>?|<)(.*)$`)
 	// Words that run the command after them.
 	wrappers = []string{"sudo", "env", "nohup", "nice", "time", "timeout", "command", "exec"}
 )
@@ -342,15 +376,20 @@ func (c *codeReader) options(i int, in interpreter) string {
 }
 
 // valueAsCode returns the parameter that another interpreter would run as code,
-// with that interpreter's name, or two empty strings.
-func valueAsCode(template string, params map[string]any) (param, program string) {
-	c := &codeReader{words: splitWords(template, params), tainted: map[string]string{}}
+// with that interpreter's name, or two empty strings. ok is false when the
+// template cannot be read as words.
+func valueAsCode(template string, params map[string]any, windows bool) (param, program string, ok bool) {
+	words, ok := splitWords(template, params, windows)
+	if !ok {
+		return "", "", false
+	}
+	c := &codeReader{words: words, tainted: map[string]string{}}
 	c.assignments()
 	for i, w := range c.words {
 		name := programName(w.text)
 		if name == "iex" || name == "invoke-expression" {
 			if p := c.expressionArgument(i); p != "" {
-				return p, name
+				return p, name, true
 			}
 			continue
 		}
@@ -359,9 +398,9 @@ func valueAsCode(template string, params map[string]any) (param, program string)
 				continue
 			}
 			if p := c.options(i, in); p != "" {
-				return p, name
+				return p, name, true
 			}
 		}
 	}
-	return "", ""
+	return "", "", true
 }

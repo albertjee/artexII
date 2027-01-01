@@ -10,7 +10,7 @@ import (
 func TestCustomDefinitionCredentialsAreMasked(t *testing.T) {
 	d := gateDB(t)
 	addExecTool(t, d, "gate_cred_code", "script",
-		`{"code":"password = 'CONFIGURED-CODE'\nremove_everything('/srv/data')"}`, `{}`)
+		`{"code":"password = 'CONFIGURED-CODE-1'\nremove_everything('/srv/data')"}`, `{}`)
 	addExecTool(t, d, "gate_cred_web", "http",
 		`{"method":"post","url":"https://bob:CONFIGURED-URL@example.test/{path}?api_key=CONFIGURED-QUERY",
 		"body":"{\"client_secret\":\"CONFIGURED-BODY\",\"sql\":\"wipe every account\",\"q\":\"{path}\"}"}`,

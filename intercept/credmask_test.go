@@ -39,6 +39,31 @@ func TestMaskCredentials(t *testing.T) {
 	}
 }
 
+// In code a value that reads as a word may be what the call runs or removes.
+func TestMaskCodeCredentials(t *testing.T) {
+	for _, in := range []string{
+		`token = "reboot"; os.system(token)`,
+		`token = "rm,-rf,/"; subprocess.run(token.split(","))`,
+		`password = "C:/Data2"; shutil.rmtree(password)`,
+		`run("rsync -u host:/srv/data .")`,
+		`tool --token reboot`,
+	} {
+		if got := maskCode(in); got != in {
+			t.Errorf("maskCode(%q) = %q, want it unchanged", in, got)
+		}
+	}
+	for in, want := range map[string]string{
+		`password = "hunter22"`:                `password = "***"`,
+		`h = "Bearer abc123def456"`:            `h = "Bearer ***"`,
+		`run("curl -u admin:hunter22 h.test")`: `run("curl -u admin:*** h.test")`,
+		"k = '" + fakeGitHub + "'":             "k = '***'",
+	} {
+		if got := maskCode(in); got != want {
+			t.Errorf("maskCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // What a call would do stays readable, whatever the names around it.
 func TestMaskCredentialsLeavesWhatTheCallDoes(t *testing.T) {
 	for _, in := range []string{
@@ -53,6 +78,7 @@ func TestMaskCredentialsLeavesWhatTheCallDoes(t *testing.T) {
 		`token_file = "important.db"; os.remove(token_file)`,
 		`shutil.rmtree(session.get("dir"))`,
 		`basic /var/www/html`,
+		`rsync -u host:/srv/data .`,
 		"https://h.test/delete?id={id}&token={t}",
 		`{"password":"{pw}","cmd":"DROP TABLE users"}`,
 	} {

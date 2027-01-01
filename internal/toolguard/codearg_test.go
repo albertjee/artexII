@@ -29,7 +29,7 @@ func TestRenderCommandRefusesValuesAsInterpreterCode(t *testing.T) {
 				"python <<< {x}", "python -c \"$(echo a)\"{x}", "python -c'x='{x}")
 		}
 		for _, template := range list {
-			for _, x := range []string{"whoami", "1"} {
+			for _, x := range []string{"whoami", "1", "a\nb"} {
 				params := map[string]any{"x": x, "f": "-c"}
 				if strings.HasPrefix(template, "{p}") {
 					params["p"] = "py" // short: a refusal may name the program
@@ -47,6 +47,34 @@ func TestRenderCommandRefusesValuesAsInterpreterCode(t *testing.T) {
 				t.Errorf("windows=%v: template %q accepted %q", windows, template, v)
 			}
 		}
+	}
+}
+
+// Line breaks in a value and escaped quotes in the template change nothing.
+func TestRenderCommandRefusesValuesAsInterpreterCodeBeyondOneLine(t *testing.T) {
+	const lines = "import os\nos.getcwd()"
+	for _, windows := range []bool{true, false} {
+		for template, v := range map[string]string{
+			"python {x}": "-c" + lines, "perl -e 1 {x}": "-e1;\n1", "ruby -e 1 {x}": "-e1\n1", "node -e 1 {x}": "--eval=1\n1",
+			"c={x}; python -c \"$c\"": lines, "$c={x}; python -c $c": lines,
+		} {
+			if !refused(t, windows, template, map[string]any{"x": v}) {
+				t.Errorf("windows=%v: template %q accepted a multi-line value", windows, template)
+			}
+		}
+		escaped := []string{`echo it\'s; python -c {x}`, `echo "a\"b"; python -c {x}`, `echo $'it\'s'; python -c {x}`}
+		if windows {
+			escaped = []string{"echo it`'s; python -c {x}", "echo \"a`\"b\"; python -c {x}", "<# it's #> python -c {x}"}
+		}
+		for _, template := range escaped {
+			if !refused(t, windows, template, map[string]any{"x": "whoami"}) {
+				t.Errorf("windows=%v: template %q was accepted", windows, template)
+			}
+		}
+	}
+	// A backslash is part of a path to PowerShell.
+	if refused(t, true, `python C:\tools\x.py {x}`, map[string]any{"x": "a"}) {
+		t.Error("a Windows path was read as an escape")
 	}
 }
 

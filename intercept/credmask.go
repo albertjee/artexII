@@ -64,6 +64,15 @@ func hideValue(v string) string {
 	return "***"
 }
 
+// hideCodeValue is for code, where a value may also be what the call runs or
+// removes: only one that looks like a password is masked.
+func hideCodeValue(v string) string {
+	if !strings.ContainsAny(v, "0123456789") || strings.ContainsAny(v, ",:&$*?%") {
+		return v
+	}
+	return hideValue(v)
+}
+
 func hideUserinfo(userinfo string) string {
 	if !strings.Contains(userinfo, "{") {
 		return "***"
@@ -78,15 +87,23 @@ func hideUserinfo(userinfo string) string {
 
 func hideAll(string) string { return "***" }
 
-// maskCredentials masks the credentials recognised in s. Placeholders stay.
-func maskCredentials(s string) string {
+// maskCredentials masks the credentials recognised in a URL or body, which are
+// only sent. Placeholders stay.
+func maskCredentials(s string) string { return maskWith(s, hideValue) }
+
+// maskCode does the same for a script.
+func maskCode(s string) string { return maskWith(s, hideCodeValue) }
+
+// maskWith masks the recognised credentials, asking hide about a value that is
+// only known by the name it is given to.
+func maskWith(s string, hide func(string) string) string {
 	s = privateKeyBlock.ReplaceAllString(s, "***")
 	s = KnownToken.ReplaceAllString(s, "***")
 	s = maskGroup(s, authToken, hideAll)
 	s = maskGroup(s, urlUserinfo, hideUserinfo)
-	s = maskGroup(s, curlPassword, hideAll)
+	s = maskGroup(s, curlPassword, hide)
 	for _, re := range namedSecrets {
-		s = maskGroup(s, re, hideValue)
+		s = maskGroup(s, re, hide)
 	}
 	return s
 }

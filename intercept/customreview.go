@@ -175,7 +175,7 @@ func (i *Interceptor) ReviewArguments(name string, input []byte) ([]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("arguments of %s: %w", name, err)
 	}
-	def := customDefinition{Kind: t.Kind, Command: spec.Command, Code: maskCredentials(spec.Code)}
+	def := customDefinition{Kind: t.Kind, Command: spec.Command, Code: maskCode(spec.Code)}
 	if t.Kind == "command" {
 		// The same call the executor makes, so both render or both refuse.
 		if def.Rendered, err = toolguard.RenderCommand(def.Command, params); err != nil {

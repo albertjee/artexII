@@ -22,12 +22,22 @@ var SecretNames = []string{
 }
 
 // reservedNames are decided by ARTEX: it sets the temp directory for each run,
-// and its approval gate resolves commands and Python modules with the server's
-// own search paths, which a tools-only value would not change.
+// and its approval gate resolves commands and modules with the server's own
+// environment, which a tools-only value would not change. Upper case only.
 var reservedNames = []string{
 	"TMPDIR", "TEMP", "TMP", "GOTMPDIR",
-	"PATH", "HOME", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONSAFEPATH",
+	// Which program a command name runs, and where the profile is.
+	"PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "NODEFAULTCURRENTDIRECTORYINEXEPATH",
+	"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+	"PROGRAMDATA", "ALLUSERSPROFILE", "PROGRAMFILES", "PROGRAMW6432", "CDPATH", "IFS", "GIT_EXEC_PATH",
+	// Where modules come from, and code a shell, loader or runtime runs first.
+	"PSMODULEPATH", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONSAFEPATH", "PYTHONSTARTUP",
+	"PYTHONEXECUTABLE", "PYTHONPLATLIBDIR", "PYTHONCASEOK", "PYTHONWARNINGS", "NODE_OPTIONS", "NODE_PATH",
+	"PERL5LIB", "PERL5OPT", "RUBYLIB", "RUBYOPT", "CLASSPATH", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
+	"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
 }
+
+var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -74,7 +84,7 @@ func Load(path string, secrets []string) (refused []string, err error) {
 		case slices.Contains(SecretNames, upper) || leaks(value, secrets):
 			refused = append(refused, name+" (ARTEX secret)")
 		case slices.Contains(reservedNames, upper):
-			refused = append(refused, name+" (set by ARTEX)")
+			refused = append(refused, name+" (reserved by ARTEX)")
 		default:
 			vars = append(vars, name+"="+value)
 		}
@@ -123,6 +133,8 @@ func leaks(value string, secrets []string) bool {
 	if u, err := url.Parse(value); err == nil && u.User != nil {
 		password, _ = u.User.Password()
 	}
+	// The encoded forms below use upper-case hex; accept either case.
+	upperEscapes := percentEscape.ReplaceAllStringFunc(value, strings.ToUpper)
 	for _, secret := range secrets {
 		if secret == "" {
 			continue
@@ -135,7 +147,7 @@ func leaks(value string, secrets []string) bool {
 		}
 		userinfo := strings.TrimPrefix(url.UserPassword("", secret).String(), ":")
 		for _, form := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret), userinfo} {
-			if strings.Contains(value, form) {
+			if strings.Contains(value, form) || strings.Contains(upperEscapes, form) {
 				return true
 			}
 		}

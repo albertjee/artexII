@@ -96,6 +96,36 @@ func TestLoadRefusesNamesARTEXDecides(t *testing.T) {
 	}
 }
 
+// These decide which program or module a command gets, or make a shell or
+// runtime load code the approval gate never sees.
+func TestLoadRefusesNamesThatChangeResolution(t *testing.T) {
+	names := []string{
+		"PathExt", "ComSpec", "SystemRoot", "SystemDrive", "windir", "PSModulePath",
+		"APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+		"ProgramData", "ALLUSERSPROFILE", "ProgramFiles", "ProgramW6432",
+		"NoDefaultCurrentDirectoryInExePath", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "SHELLOPTS",
+		"BASHOPTS", "CDPATH", "IFS", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+		"DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "GIT_EXEC_PATH", "PERL5LIB", "PERL5OPT",
+		"RUBYLIB", "RUBYOPT", "CLASSPATH", "PYTHONSTARTUP", "PYTHONEXECUTABLE",
+		"PYTHONPLATLIBDIR", "PYTHONCASEOK", "PYTHONWARNINGS",
+	}
+	got, refused, err := load(t, strings.Join(names, "=x\n")+"=x\nJAVA_HOME=/j\nGITHUB_TOKEN=t\n")
+	if err != nil || !slices.Equal(got, []string{"GITHUB_TOKEN=t", "JAVA_HOME=/j"}) || len(refused) != len(names) {
+		t.Errorf("err=%v vars=%q refused=%q", err, got, refused)
+	}
+}
+
+func TestLoadRefusesPercentEncodedSecretsInEitherCase(t *testing.T) {
+	const key = "sk-test/long+secret=value"
+	got, refused, err := load(t, "LOWER=https://x/?k=sk-test%2flong%2bsecret%3dvalue\n"+
+		"MIXED=https://x/?k=sk-test%2Flong%2bsecret%3dvalue\n"+
+		"AFTER_PERCENT=%2"+key+"\n"+
+		"OTHER=a%2fb\n", key)
+	if err != nil || !slices.Equal(got, []string{"OTHER=a%2fb"}) || len(refused) != 3 {
+		t.Errorf("err=%v vars=%q refused=%q", err, got, refused)
+	}
+}
+
 func TestLoadRejectsBinaryFilesAndIgnoresMissingOnes(t *testing.T) {
 	// Windows PowerShell 5 redirection writes UTF-16.
 	if got, _, err := load(t, "\xff\xfeA\x00=\x001\x00"); err == nil || got != nil {

@@ -36,7 +36,7 @@ func refused(t *testing.T, windows bool, template string, params map[string]any)
 	}
 	for _, v := range params {
 		// A refusal may name the interpreter, which a value can also name.
-		if s := ParamText(v); len(s) > 3 && s != "powershell" && strings.Contains(err.Error(), s) {
+		if s := ParamText(v); len(s) > 3 && s != "powershell" && s != "bash" && strings.Contains(err.Error(), s) {
 			t.Errorf("template %q: refusal echoes the value: %v", template, err)
 		}
 	}
@@ -378,6 +378,61 @@ func TestRenderCommandBashEvaluation(t *testing.T) {
 	} {
 		if refused(t, false, template, params) {
 			t.Errorf("template %q was refused", template)
+		}
+	}
+}
+
+// A line continuation does not make the '#' after it part of a word.
+func TestRenderCommandHashAfterLineContinuation(t *testing.T) {
+	for windows, template := range map[bool]string{true: "echo `\n# it's\n'{v}'", false: "echo \\\n# it's\n'{v}' # '"} {
+		if !refused(t, windows, template, map[string]any{"v": "s3cretval"}) {
+			t.Errorf("windows=%v: template %q was accepted", windows, template)
+		}
+	}
+}
+
+func TestRenderCommandAssignments(t *testing.T) {
+	url := "http://h/?a=1&b=2"
+	for _, tc := range []struct {
+		windows  bool
+		template string
+		params   map[string]any
+		refused  bool
+	}{
+		{true, "$h={v}; curl $h", map[string]any{"v": url}, false},
+		{true, "curl ([uri]{v})", map[string]any{"v": url}, false},
+		{true, "$t={t}; & $t {v}", map[string]any{"t": "npm", "v": "a&b"}, true},
+		{true, "$t={t}; & $t -Command {x}", map[string]any{"t": "powershell", "x": "a;b"}, true},
+		{false, "t={t}; $t -c {x}", map[string]any{"t": "bash", "x": "a;b"}, true},
+		{false, "su root -c {x}", map[string]any{"x": "a;b"}, true},
+		// bash evaluates what a variable holds when arithmetic reads it.
+		{false, "n={v}; (( n > 5 ))", map[string]any{"v": "a[$(id)]"}, true},
+		{false, "n={v}; [[ $n -eq 1 ]]", map[string]any{"v": "a[$(id)]"}, true},
+		{false, "for n in {v}; do echo $[n]; done", map[string]any{"v": "a[$(id)]"}, true},
+		{false, "read n <<< {v}; let n++", map[string]any{"v": "a[$(id)]"}, true},
+		{false, "n={v}; (( n > 5 ))", map[string]any{"v": "7"}, false},
+		{false, "n={v}; echo $n", map[string]any{"v": "a[$(id)]"}, false},
+		{false, "[[ -n $X ]] && tool {v}", map[string]any{"v": "a b"}, false},
+	} {
+		if got := refused(t, tc.windows, tc.template, tc.params); got != tc.refused {
+			t.Errorf("windows=%v template %q params %v: refused=%v, want %v", tc.windows, tc.template, tc.params, got, tc.refused)
+		}
+	}
+}
+
+// "ssh" names a protocol to some tools; it does not start a remote shell there.
+func TestRenderCommandProtocolArgument(t *testing.T) {
+	params := map[string]any{"p": "pa ss;w=rd!"}
+	for _, windows := range []bool{true, false} {
+		for _, template := range []string{"hydra -l root -p {p} 10.0.0.1 ssh", "sudo nxc ssh 10.0.0.1 -p {p}", "crackmapexec ssh h -p {p}"} {
+			if refused(t, windows, template, params) {
+				t.Errorf("windows=%v: template %q refused a password", windows, template)
+			}
+		}
+		for _, template := range []string{"sshpass -p {p} ssh h id", "hydra -h; ssh h echo {p}", "timeout 5 ssh h echo {p}"} {
+			if !refused(t, windows, template, params) {
+				t.Errorf("windows=%v: template %q was accepted", windows, template)
+			}
 		}
 	}
 }

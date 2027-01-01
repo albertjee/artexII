@@ -78,6 +78,11 @@ var (
 	// A variable run as a command, and an assignment that fills one.
 	invokesVariable = regexp.MustCompile(`(?i)(&|(^|[;|({\n\r])\s*(\.|saps|start)|\bstart-process)(\s+-filepath)?\s*\$`)
 	assigned        = regexp.MustCompile(`\$[\w:]+\s*=\s*$`)
+	// Places where bash keeps a word in a variable, and where it may later
+	// evaluate what a variable holds.
+	bashStores = regexp.MustCompile(`((^|[\s;&|(])[A-Za-z_]\w*(\[[^\]]*\])?\+?=|\bfor\s+\w+\s+in\s[^;|&\n]*|<<<\s*|` +
+		`(^|[;|&(\n])\s*set\s[^;|&\n]*|\bprintf\s+-v\s+\w+\s[^;|&\n]*)$`)
+	bashReads = regexp.MustCompile(`\(\(|\$\[|\[\[\s|\$\{[#!]?\w+(\[|:[^-=+?}])|\w\[|\bdeclare\s+-[A-Za-z]*i|(^|[\s;|&(])let\s`)
 	// Text after which bash evaluates a word even though it is quoted: a
 	// substring offset, a subscript, or a name given to a builtin.
 	bashEvaluates = regexp.MustCompile(`(\$\{[^}]*\[[^}]*|\$\{[#!]?\w+:([^-=+?}][^}]*)?|(^|[\s;|&(])[A-Za-z_]\w*\[[^\]\s]*|` +
@@ -143,6 +148,10 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 			if !windows && bashEvaluates.MatchString(template[:i]) {
 				return "", refusef("the command template has {%s} where bash evaluates it even when quoted", name)
 			}
+			stored := !windows && bashStores.MatchString(template[:i])
+			if stored && bashReads.MatchString(template) && !plainValue.MatchString(value) {
+				return "", refusef("parameter %q is kept in a variable that bash may evaluate, so it may only hold letters, digits and . _ - / : @ + (no spaces)", name)
+			}
 			if windows {
 				if err := checkWindowsValue(name, params[name], template, i, end); err != nil {
 					return "", err
@@ -151,14 +160,19 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 			filled = append(filled, name)
 			start := strings.LastIndexFunc(template[:i], endsWord) + 1
 			head, word := template[:start], template[start:i]+value+cutWord(template[end:])
-			whole := start == i
+			prefix := template[start:i]
+			kept := stored || assigned.MatchString(template[:i])
+			// Text glued before a value can make the word an expression.
+			expression := strings.Contains(prefix, "=") || strings.HasPrefix(prefix, "[") ||
+				strings.HasPrefix(prefix, "$") && !invokeOp.MatchString(head)
 			switch {
-			case whole && invokeOp.MatchString(head),
-				whole && assigned.MatchString(head) && invokesVariable.MatchString(template),
-				!whole && invokes.MatchString(head),
+			case kept && (!windows || invokesVariable.MatchString(template)):
+				valueCommands = append(valueCommands, value)
+			case prefix == "" && invokeOp.MatchString(head),
+				prefix != "" && !expression && invokes.MatchString(head),
 				!windows && invokes.MatchString(head):
 				valueCommands = append(valueCommands, word)
-			case invokes.MatchString(head):
+			case kept || invokes.MatchString(head):
 				valueStrings = append(valueStrings, value)
 			}
 		}
@@ -250,6 +264,8 @@ func (sc *scanner) stepPowerShell(rest string, r rune, size int, prev rune, pair
 		switch {
 		case r == '`':
 			return pair()
+		case r == '#' && (strings.HasSuffix(sc.template[:at], "`\n") || strings.HasSuffix(sc.template[:at], "`\r\n")):
+			sc.unsure = "a '#' after a line continuation"
 		case hereString.MatchString(rest):
 			sc.unsure = "a here-string"
 		case single:
@@ -304,6 +320,8 @@ func (sc *scanner) stepBash(rest string, r rune, size int, prev rune, pair func(
 		switch {
 		case r == '\\':
 			return pair()
+		case r == '#' && strings.HasSuffix(sc.template[:len(sc.template)-len(rest)], "\\\n"):
+			sc.unsure = "a '#' after a line continuation"
 		case r == '\'':
 			sc.state = inSingle
 		case r == '"':

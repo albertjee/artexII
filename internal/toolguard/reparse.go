@@ -36,10 +36,21 @@ func (r reader) plain(value string) bool {
 	return plainValue.MatchString(value)
 }
 
+// Tools that take "ssh" as the name of a protocol.
+var protocolTools = []string{"hydra", "medusa", "ncrack", "nxc", "netexec", "crackmapexec", "cme"}
+
 type token struct {
 	text  string
 	at    int
 	piped bool // the command it belongs to reads a pipe
+	// an earlier word of the command is a tool that takes a protocol name
+	protocol bool
+}
+
+// programName is the file name of a command word, without ".exe".
+func programName(word string) string {
+	lower := strings.ToLower(word)
+	return strings.TrimSuffix(lower[strings.LastIndexAny(lower, `\/`)+1:], ".exe")
 }
 
 // secondReader looks for a second interpreter anywhere in a command: a value
@@ -48,19 +59,20 @@ type token struct {
 // invoked are the command words that values are part of.
 func secondReader(code string, firstValue int, invoked, values []string, windows bool) reader {
 	var words []token
-	piped := false
+	piped, protocol := false, false
 	for _, at := range templateToken.FindAllStringIndex(code, -1) {
 		text := code[at[0]:at[1]]
 		first, size := utf8.DecodeRuneInString(text)
 		switch {
 		case strings.ContainsRune(";|&\n\r", first):
-			piped = text == "|" || text == "|&"
+			piped, protocol = text == "|" || text == "|&", false
 			continue
 		case strings.ContainsRune(singleQuotes+doubleQuotes, first):
 			_, last := utf8.DecodeLastRuneInString(text)
 			text = text[size : len(text)-last]
 		}
-		words = append(words, token{text, at[0], piped})
+		words = append(words, token{text, at[0], piped, protocol})
+		protocol = protocol || slices.Contains(protocolTools, programName(text))
 	}
 	// Flags may come from the template or from a value.
 	all := slices.Clone(values)
@@ -77,12 +89,11 @@ func secondReader(code string, firstValue int, invoked, values []string, windows
 		}
 		found.onlyPowerShell = found.onlyPowerShell && powerShell
 	}
-	check := func(text string, i int, atCommand, piped bool) {
-		if strings.Contains(text, "://") {
+	check := func(w token, i int, atCommand bool) {
+		if strings.Contains(w.text, "://") {
 			return
 		}
-		lower := strings.ToLower(text)
-		name := strings.TrimSuffix(lower[strings.LastIndexAny(lower, `\/`)+1:], ".exe")
+		name := programName(w.text)
 		switch name {
 		case "iex", "invoke-expression", "start-process":
 			add(name, true)
@@ -97,19 +108,23 @@ func secondReader(code string, firstValue int, invoked, values []string, windows
 			if found.encoded || i < 0 || !runsScriptFile(words[i+1:], firstValue) {
 				add(name, true)
 			}
-		case "wsl", "ssh", "plink", "eval":
+		case "ssh":
+			if !w.protocol {
+				add(name, false)
+			}
+		case "wsl", "plink", "eval":
 			add(name, false)
-		case "bash", "sh", "dash", "zsh", "ksh":
-			if shellFlag || piped {
+		case "bash", "sh", "dash", "zsh", "ksh", "su":
+			if shellFlag || w.piped {
 				add(name, false)
 			}
 		}
 	}
 	for i, w := range words {
-		check(w.text, i, invokes.MatchString(code[:w.at]), w.piped)
+		check(w, i, invokes.MatchString(code[:w.at]))
 	}
 	for _, w := range invoked {
-		check(w, -1, true, false)
+		check(token{text: w}, -1, true)
 	}
 	lower := strings.ToLower(code)
 	for _, api := range []string{"scriptblock]::create", "expandstring", "invokescript"} {

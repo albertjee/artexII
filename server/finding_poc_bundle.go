@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,27 @@ type PoCBundleExchange struct {
 	proof string
 	// requestOmitted is set when the request holds a note instead of its body.
 	requestOmitted bool
+}
+
+// MarshalJSON preserves the bytes covered by SHA256. When request_encoding or
+// response_encoding is "base64", decode the corresponding message before
+// checking its bytes. The ZIP's .http files retain the original representation.
+func (ex PoCBundleExchange) MarshalJSON() ([]byte, error) {
+	type exchange PoCBundleExchange
+	out := struct {
+		exchange
+		RequestEncoding  string `json:"request_encoding,omitempty"`
+		ResponseEncoding string `json:"response_encoding,omitempty"`
+	}{exchange: exchange(ex)}
+	if !utf8.ValidString(out.Request) {
+		out.Request = base64.StdEncoding.EncodeToString([]byte(out.Request))
+		out.RequestEncoding = "base64"
+	}
+	if !utf8.ValidString(out.Response) {
+		out.Response = base64.StdEncoding.EncodeToString([]byte(out.Response))
+		out.ResponseEncoding = "base64"
+	}
+	return json.Marshal(out)
 }
 
 // PoCBundle is a self-contained, integrity-hashed proof package for one finding.
@@ -300,7 +322,7 @@ func (s *Server) savedExchanges(ctx context.Context, bindings []db.FindingTraffi
 		var stored, text []byte
 		omitted := harLimitReached
 		// Opening a body reads all of it, so stop before that.
-		if total <= maxHARRedactedBytes {
+		if total < maxHARRedactedBytes {
 			if stored, omitted = readStoredBody(store, snapshot, name); omitted == "" {
 				text, omitted = redactableBody(stored, contentEncoding(head))
 			}

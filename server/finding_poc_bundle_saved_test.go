@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -116,6 +118,50 @@ func TestPoCBundleReadsACompressedBody(t *testing.T) {
 	}
 }
 
+func TestRawPoCBundlePreservesBinaryExchange(t *testing.T) {
+	request := "POST / HTTP/1.1\n\n\x89PNG\x00"
+	response := "HTTP/1.1 200 OK\n\n\xff\x00"
+	bundle, err := buildPoCBundle(&db.DBFinding{ID: 1}, []PoCBundleExchange{{
+		TrafficID: "binary", Method: "POST", URL: "http://example.test/",
+		Request: request, Response: response,
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := bundleFiles(t, bundle)
+	var exported struct {
+		Exchanges []struct {
+			PoCBundleExchange
+			RequestEncoding  string `json:"request_encoding"`
+			ResponseEncoding string `json:"response_encoding"`
+		} `json:"exchanges"`
+	}
+	if err := json.Unmarshal([]byte(files["bundle.json"]), &exported); err != nil {
+		t.Fatal(err)
+	}
+	if len(exported.Exchanges) != 1 {
+		t.Fatalf("got %d exchanges, want 1", len(exported.Exchanges))
+	}
+	ex := exported.Exchanges[0]
+	decode := func(value, encoding, want string) []byte {
+		t.Helper()
+		data, err := base64.StdEncoding.DecodeString(value)
+		if err != nil || encoding != "base64" || string(data) != want {
+			t.Fatalf("message did not round-trip through JSON with encoding %q: %v", encoding, err)
+		}
+		return data
+	}
+	req := decode(ex.Request, ex.RequestEncoding, request)
+	resp := decode(ex.Response, ex.ResponseEncoding, response)
+	digest := sha256.Sum256([]byte(string(req) + "\n\n" + string(resp)))
+	if got := fmt.Sprintf("%x", digest); got != ex.SHA256 {
+		t.Error("decoded exchange does not match the exported SHA-256")
+	}
+	if raw := files["exchanges/01-binary.http"]; !strings.Contains(raw, request) || !strings.Contains(raw, response) {
+		t.Error("the ZIP's HTTP entry did not retain the captured bytes")
+	}
+}
+
 func TestPoCBundleSaysWhenSavedEvidenceIsDamaged(t *testing.T) {
 	s, _, get := savedProofFinding(t, "HTTP/1.1 200 OK", []byte(savedProof))
 	err := filepath.WalkDir(s.evidenceStore().Dir, func(path string, d fs.DirEntry, err error) error {
@@ -151,7 +197,8 @@ func TestSavedEvidenceIsNotReadPastTheLimit(t *testing.T) {
 	previous := maxHARRedactedBytes
 	t.Cleanup(func() { maxHARRedactedBytes = previous })
 	s, f, _ := trafficEvidenceServer(t)
-	seedServerEvidenceFlow(t, s, "first", []byte("first body over the limit"))
+	first := "first body over the limit"
+	seedServerEvidenceFlow(t, s, "first", []byte(first))
 	seedServerEvidenceFlow(t, s, "second", []byte("second body"))
 	list, err := s.evidenceStore().Bind(t.Context(), f.FindingID, []db.TrafficRef{{TrafficID: "first"}, {TrafficID: "second"}})
 	if err != nil {
@@ -186,8 +233,11 @@ func TestSavedEvidenceIsNotReadPastTheLimit(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	if got := second(10); !strings.Contains(got, harLimitReached) || strings.Contains(logged.String(), "left out") {
-		t.Errorf("past the limit the body was still read: %q, log %q", got, logged.String())
+	for _, limit := range []int{10, len(first)} {
+		logged.Reset()
+		if got := second(limit); !strings.Contains(got, harLimitReached) || strings.Contains(logged.String(), "left out") {
+			t.Errorf("limit %d: the next body was still read: %q, log %q", limit, got, logged.String())
+		}
 	}
 }
 

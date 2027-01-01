@@ -4,20 +4,12 @@ param(
   [string[]]$Package
 )
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'windows-postgres.ps1')
-
 if (-not $PgBin -and (Test-Path 'C:\Dev\Artex\.pg\pgsql\bin\psql.exe')) {
   $PgBin = 'C:\Dev\Artex\.pg\pgsql\bin'
 }
+# Never fall back to config.json: that is the app's role, and tests use their own.
 if (-not $AdminDsn) {
-  $configured = Get-ArtexPostgresUri (Join-Path $PSScriptRoot 'config.json')
-  if (-not $configured) { throw 'Pass -AdminDsn or configure PostgreSQL' }
-  $admin = [UriBuilder]::new($configured)
-  $admin.Path = '/postgres'
-  $admin.Query = ($configured.Query.TrimStart('?') -split '&' | Where-Object {
-    [Uri]::UnescapeDataString(($_ -split '=', 2)[0]) -ne 'dbname'
-  }) -join '&'
-  $AdminDsn = $admin.Uri.AbsoluteUri
+  throw 'Set ARTEX_TEST_ADMIN_DSN (or pass -AdminDsn) to the test role, for example postgres://artex_test@127.0.0.1:5432/postgres with its password in pgpass.conf. setup-db-roles.ps1 creates that role.'
 }
 
 $previous = @{}

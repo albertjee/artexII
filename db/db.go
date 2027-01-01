@@ -99,6 +99,18 @@ func DSN() (dsn, source string, err error) {
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
 type DB struct{ *sql.DB }
 
+// createDatabaseError says what to do when the role is not allowed to create
+// its own database.
+func createDatabaseError(dbName, role string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42501" { // insufficient_privilege
+		return fmt.Errorf("database %q does not exist and role %q may not create databases (no CREATEDB). "+
+			"Create it once as a PostgreSQL superuser: .\\setup-db-roles.ps1 on Windows, or CREATE DATABASE %q OWNER %q: %w",
+			dbName, role, dbName, role, err)
+	}
+	return fmt.Errorf("create database %q: %w", dbName, err)
+}
+
 // ensureDatabase connects to the postgres system database and creates the target
 // database if it does not exist. dsn must be a postgres:// URL.
 func ensureDatabase(dsn string) error {
@@ -125,7 +137,7 @@ func ensureDatabase(dsn string) error {
 	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
 	if !exists {
 		if _, err := admin.Exec(`CREATE DATABASE "` + dbName + `"`); err != nil {
-			return fmt.Errorf("create database %q: %w", dbName, err)
+			return createDatabaseError(dbName, u.User.Username(), err)
 		}
 	}
 	return nil

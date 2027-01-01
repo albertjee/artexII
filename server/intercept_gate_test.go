@@ -10,6 +10,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -43,7 +44,7 @@ func TestPlannerMainAgentGuardWired(t *testing.T) {
 
 // executedCommand renders a command tool the way a real call does: schema
 // defaults are injected, then the template is filled in. Nothing is run.
-func executedCommand(t *testing.T, template, schema, input string) string {
+func executedCommand(t *testing.T, template, schema, input string) (string, error) {
 	t.Helper()
 	var params map[string]any
 	probe := actool.Build(actool.Spec{Name: "probe", Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
@@ -52,7 +53,7 @@ func executedCommand(t *testing.T, template, schema, input string) string {
 	if _, err := agent.DecorateTool(probe, "", ensureSchema(json.RawMessage(schema))).Call(t.Context(), json.RawMessage(input), nil); err != nil {
 		t.Fatal(err)
 	}
-	return renderTemplate(template, params, shellQuote)
+	return toolguard.RenderCommand(template, params)
 }
 
 func TestInterceptReviewRendersTheExecutedCommand(t *testing.T) {
@@ -71,7 +72,15 @@ func TestInterceptReviewRendersTheExecutedCommand(t *testing.T) {
 		`{}`, `{"a":"","n":null}`, `{"a":"it's","n":3,"b":false}`, `{"n":1.5,"list":[1,"two"]}`,
 		`{"n":12345678901,"a":"x y; z","list":{"k":"v"}}`, `{"a":null}`,
 	} {
+		want, wantErr := executedCommand(t, template, schema, input)
 		reviewed, err := ic.ReviewArguments(key, []byte(input))
+		if wantErr != nil {
+			// What the executor refuses, the gate refuses for the same reason.
+			if err == nil || err.Error() != wantErr.Error() {
+				t.Errorf("input %s: review error %v, execution error %v", input, err, wantErr)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +92,7 @@ func TestInterceptReviewRendersTheExecutedCommand(t *testing.T) {
 		if err := json.Unmarshal(reviewed, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if want := executedCommand(t, template, schema, input); doc.CustomTool.Rendered != want {
+		if doc.CustomTool.Rendered != want {
 			t.Errorf("input %s\n reviewed %q\n executed %q", input, doc.CustomTool.Rendered, want)
 		}
 	}

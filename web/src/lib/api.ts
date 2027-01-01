@@ -952,7 +952,7 @@ export const api = {
     get<FindingStats>(`/exploration/findings/stats?${findingFilterParams(q).toString()}`),
   // exportFindings triggers the findings-page export and downloads the file. scope=selected passes ids
   // (finding_id list); scope=filtered passes the current filters (reusing FindingQuery fields);
-  // scope=all ignores filters.
+  // scope=all ignores filters. The server removes credentials unless raw is set.
   exportFindings: async (opts: {
     format: "md-single" | "md-zip" | "csv" | "json";
     scope: "filtered" | "all" | "selected";
@@ -960,8 +960,10 @@ export const api = {
     ids?: string[];
     includeOriginals?: boolean;
     consolidated?: boolean;
+    raw?: boolean;
   }) => {
     const p = new URLSearchParams({ format: opts.format, scope: opts.scope });
+    if (opts.raw) p.set("redact", "false");
     p.set("mode", opts.consolidated === false ? "raw" : "consolidated");
     p.set("include_originals", String(opts.includeOriginals ?? false));
     if (opts.scope === "selected") {
@@ -1813,7 +1815,7 @@ export const api = {
 
   // ---- intercept LLM judge (model-based fallback approval, global config) ----
   interceptGetJudgeConfig: () => get<JudgeConfig>("/intercept/judge"),
-  interceptSetJudgeConfig: (cfg: JudgeConfig) => put<{ ok: boolean }>("/intercept/judge", cfg),
+  interceptSetJudgeConfig: (cfg: Partial<JudgeConfig>) => put<{ ok: boolean }>("/intercept/judge", cfg),
   interceptJudgeUsage: (days = 30) => get<JudgeUsage>(`/intercept/judge/usage?days=${days}`),
 
   // ---- commands (tool execution history, any tool) ----

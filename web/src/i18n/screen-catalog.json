@@ -1282,7 +1282,7 @@
   "screen.d3dea79ccccfb5": "Deny automatically",
   "screen.06adbde6b3cfd6": "Allow automatically",
   "screen.78df930d18a227": "Enable this rule",
-  "screen.1f08f0b7e619a9": "Only enabled tools enter rule matching. Other tools are allowed directly",
+  "screen.1f08f0b7e619a9": "Only enabled tools enter rule matching. Other tools are allowed directly. Custom tools, MCP tools and the locked platform tools (changes to servers, tools and skills, and asset deletion) are always included",
   "screen.c7167063636d51": "Domain (exact)",
   "screen.c32cb2a23a5830": "Exact match",
   "screen.079fbab1d03325": "IP (exact)",
@@ -2080,5 +2080,7 @@
   "punctuation.d6a4e79b56": "?",
   "punctuation.5432cbf694": "JSON(.json)",
   "punctuation.b269e4a091": "“",
-  "screen.rerunFresh": "Clear activity and transcripts on rerun"
+  "screen.rerunFresh": "Clear activity and transcripts on rerun",
+  "screen.judgeDefault": "Default",
+  "screen.judgeUnset": "Not set: only command, custom and MCP tool calls are reviewed by the model. Once you use the switch and save, it covers either every tool in the interception scope (on) or none (off; command, custom and MCP calls then wait for your approval). Changes to servers, tools and skills, and asset deletion, are never decided by the model: they wait for your approval unless a rule covers them."
 }

@@ -137,6 +137,18 @@ function groupTools(dbTools: Tool[], ui: UITranslate) {
 
 // ---- form state ----
 
+// Custom tools and platform changes are intercepted whatever the saved list says.
+const PLATFORM_CHANGES = [
+  "create_mcp",
+  "update_mcp",
+  "create_custom_tool",
+  "update_custom_tool",
+  "create_skill",
+  "update_skill_file",
+  "delete_assets_by_host",
+];
+const alwaysIntercepted = (t: { key: string; system?: boolean }) => !t.system || PLATFORM_CHANGES.includes(t.key);
+
 type RuleForm = {
   name: string;
   enabled: boolean;
@@ -215,6 +227,14 @@ function JudgeCard() {
   const [saving, setSaving] = React.useState(false);
   const [usage, setUsage] = React.useState<JudgeUsage | null>(null);
   const [testing, setTesting] = React.useState(false);
+  // "enabled" is sent only after the operator used the switch, so saving other fields leaves it as it is.
+  const [toggled, setToggled] = React.useState(false);
+  const showUnset = !!cfg.enabled_unset && !toggled;
+  const payload = (): Partial<JudgeConfig> => ({
+    ...cfg,
+    enabled: toggled ? cfg.enabled : undefined,
+    enabled_unset: undefined,
+  });
 
   // Approval usage stats: failures don't break the settings page; fetched only when enabled.
   const loadUsage = React.useCallback(async () => {
@@ -230,6 +250,7 @@ function JudgeCard() {
     try {
       const [j, ps] = await Promise.all([api.interceptGetJudgeConfig(), api.llmProfiles()]);
       setCfg(j);
+      setToggled(false);
       setProfiles(ps);
     } catch (e) {
       toast.error(liveUI("screen.acfc5914f114b4") + (e as Error).message);
@@ -287,7 +308,7 @@ function JudgeCard() {
   async function save() {
     setSaving(true);
     try {
-      await api.interceptSetJudgeConfig(cfg);
+      await api.interceptSetJudgeConfig(payload());
       toast.success(ui("screen.ddd87e53a9bf1f"));
       await load(); // Read back: if the prompt was cleared, the built-in template is refilled
     } catch (e) {
@@ -301,9 +322,10 @@ function JudgeCard() {
     // Clear the prompt and save -> the server returns the full built-in template next time and refills the input.
     setSaving(true);
     try {
-      await api.interceptSetJudgeConfig({ ...cfg, prompt: "" });
+      await api.interceptSetJudgeConfig({ ...payload(), prompt: "" });
       const j = await api.interceptGetJudgeConfig();
       setCfg(j);
+      setToggled(false);
       toast.success(ui("screen.a1c669f5f7e66d"));
     } catch (e) {
       toast.error(ui("screen.02c27c783d91f7") + (e as Error).message);
@@ -331,13 +353,25 @@ function JudgeCard() {
               <span className="font-medium text-foreground">{ui("screen.d2427473665fe1")}</span>
               {ui("screen.91a78cb2980d40")}
             </p>
+            {showUnset && <p className="text-xs text-amber-600 mt-0.5">{ui("screen.judgeUnset")}</p>}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs text-muted-foreground">
-            {cfg.enabled ? ui("screen.dfb802238b38fb") : ui("screen.f95ea7f4c063ee")}
+            {showUnset
+              ? ui("screen.judgeDefault")
+              : cfg.enabled
+                ? ui("screen.dfb802238b38fb")
+                : ui("screen.f95ea7f4c063ee")}
           </span>
-          <Switch checked={cfg.enabled} disabled={loading} onCheckedChange={(v) => patch({ enabled: v })} />
+          <Switch
+            checked={!showUnset && cfg.enabled}
+            disabled={loading}
+            onCheckedChange={(v) => {
+              setToggled(true);
+              patch({ enabled: v });
+            }}
+          />
         </div>
       </div>
 
@@ -1111,7 +1145,8 @@ export default function InterceptPage() {
                       <div key={t.key} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted/50">
                         <Switch
                           id={`scope-${t.key}`}
-                          checked={enabledTools.has(t.key)}
+                          checked={alwaysIntercepted(t) || enabledTools.has(t.key)}
+                          disabled={alwaysIntercepted(t)}
                           onCheckedChange={(v) => toggleTool(t.key, v)}
                         />
                         <label htmlFor={`scope-${t.key}`} className="flex-1 min-w-0 cursor-pointer">

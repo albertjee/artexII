@@ -537,11 +537,13 @@ func (s *Server) interceptSetToolConfig(w http.ResponseWriter, r *http.Request) 
 
 // interceptGetJudgeConfig returns the resolved judge configuration. Prompt is the
 // effective prompt (built-in template when unset), so the UI can prefill it.
+// enabled_unset says that the judge was never switched on or off.
 func (s *Server) interceptGetJudgeConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.m.interceptor.GetJudgeConfig())
 }
 
-// interceptSetJudgeConfig persists the judge configuration.
+// interceptSetJudgeConfig persists the judge configuration. Without "enabled"
+// in the body the judge stays on, off or unset as it was.
 func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request) {
 	var raw json.RawMessage
 	if err := decode(r, &raw); err != nil {
@@ -558,6 +560,14 @@ func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err.Error())
 		return
 	}
+	var sent struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	req.KeepEnabled = sent.Enabled == nil
 	if _, present := fields["confidence_threshold"]; !present {
 		req.ConfidenceThreshold = 0.55
 	} else if req.ConfidenceThreshold < 0 || req.ConfidenceThreshold > 1 {

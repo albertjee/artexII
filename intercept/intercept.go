@@ -78,7 +78,8 @@ func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 	return f
 }
 
-// compiledRule is an InterceptRule with the regex pre-compiled (nil for string rules).
+// compiledRule is an InterceptRule with the regex pre-compiled. re is nil for
+// string rules, and for a regex rule whose pattern does not compile.
 type compiledRule struct {
 	db.InterceptRule
 	re *regexp.Regexp
@@ -129,7 +130,6 @@ type Interceptor struct {
 	mu           sync.RWMutex
 	cached       []compiledRule  // sorted by priority DESC; nil means not loaded yet
 	enabledTools map[string]bool // nil means not loaded yet
-	scopeSaved   bool            // enabledTools came from a saved setting
 	pending      *pendingManager
 	reviewer     Reviewer // nil = LLM fallback judge not wired
 }
@@ -191,27 +191,36 @@ func (i *Interceptor) loadLocked() error {
 		if r.MatchType == "regex" {
 			re, err := regexp.Compile(r.Pattern)
 			if err != nil {
-				continue // skip rules with bad regex rather than crashing
+				log.Printf("[intercept] rule [%s] has an invalid pattern: %v", r.Name, err)
+				if r.Action == "allow" {
+					continue // a broken exemption exempts nothing
+				}
 			}
-			cr.re = re
+			cr.re = re // nil when broken, see Match
 		}
 		out = append(out, cr)
 	}
-	// Load enabled-tools set from settings, falling back to hard-coded defaults.
 	// Nothing is cached until every read succeeded, so a later call retries.
-	val, saved, err := i.db.GetSetting("intercept_enabled_tools")
+	names, err := i.gateList()
 	if err != nil {
 		return err
 	}
-	names := defaultEnabledTools
-	if saved {
-		names = nil
-		if err := json.Unmarshal([]byte(val), &names); err != nil {
-			return fmt.Errorf("intercept_enabled_tools: %w", err)
-		}
-	}
-	i.cached, i.enabledTools, i.scopeSaved = out, toolSet(names), saved
+	i.cached, i.enabledTools = out, toolSet(names)
 	return nil
+}
+
+// gateList returns the saved list of gated tools, or the default list when none
+// has been saved.
+func (i *Interceptor) gateList() ([]string, error) {
+	val, saved, err := i.db.GetSetting("intercept_enabled_tools")
+	if err != nil || !saved {
+		return defaultEnabledTools, err
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(val), &names); err != nil {
+		return nil, fmt.Errorf("intercept_enabled_tools: %w", err)
+	}
+	return names, nil
 }
 
 func toolSet(names []string) map[string]bool {
@@ -246,61 +255,60 @@ func (i *Interceptor) rules() ([]compiledRule, error) {
 }
 
 // IsToolEnabled returns true if the named tool is in the intercept-enabled set
-// (i.e. it should enter the rule-matching path). MCP tools always are (the scope
-// list in the UI cannot show them), and so are custom command and script tools.
-// While no list has been saved, custom HTTP tools are part of the set too.
+// (i.e. it should enter the rule-matching path). MCP and custom tools always
+// are, whatever list is saved: the scope list in the UI cannot show MCP tools,
+// and the agent can create custom ones.
 func (i *Interceptor) IsToolEnabled(name string) bool {
-	if strings.HasPrefix(name, "mcp__") {
+	if platformChanges[name] || i.isExternalTool(name) {
 		return true
 	}
-	// The agent can create command and script tools, so no saved list ungates them.
-	kind := i.customKind(name)
-	if kind == "command" || kind == "script" {
-		return true
-	}
-	enabled, saved := i.scope()
-	return enabled[name] || (!saved && kind != "")
+	enabled := i.scope()
+	return enabled == nil || enabled[name]
 }
 
-// scope returns the gate set and whether it came from a saved list. When loading
-// fails it returns the default set, so a failed load never removes the gate.
-func (i *Interceptor) scope() (map[string]bool, bool) {
+// scope returns the gate set, or nil when the saved list cannot be read or
+// parsed: every tool is gated then.
+func (i *Interceptor) scope() map[string]bool {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.enabledTools == nil {
 		if err := i.loadLocked(); err != nil {
-			log.Printf("[intercept] load failed, using the default gated tools: %v", err)
-			return toolSet(defaultEnabledTools), false
+			log.Printf("[intercept] load failed: %v", err)
+			// Unreadable rules do not change which tools are gated.
+			names, err := i.gateList()
+			if err != nil {
+				return nil
+			}
+			return toolSet(names)
 		}
 	}
-	return i.enabledTools, i.scopeSaved
+	return i.enabledTools
 }
 
 // GetEnabledTools returns the ordered list of tool names that are currently
 // configured to enter the intercept rule system. When the setting has never been
-// saved the default list plus the existing custom tools is returned, so saving
-// it unchanged keeps those tools gated.
+// saved, or cannot be parsed, the default list plus the existing custom tools is
+// returned, so saving it unchanged restores a usable gate.
 func (i *Interceptor) GetEnabledTools() ([]string, error) {
 	val, ok, err := i.db.GetSetting("intercept_enabled_tools")
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		custom, err := i.db.ListCustomTools()
-		if err != nil {
-			return nil, err
+	if ok {
+		var names []string
+		if json.Unmarshal([]byte(val), &names) == nil {
+			return names, nil
 		}
-		out := slices.Clone(defaultEnabledTools)
-		for _, t := range custom {
-			out = append(out, t.Key)
-		}
-		return out, nil
 	}
-	var names []string
-	if err := json.Unmarshal([]byte(val), &names); err != nil {
-		return []string{}, nil
+	custom, err := i.db.ListCustomTools()
+	if err != nil {
+		return nil, err
 	}
-	return names, nil
+	out := slices.Clone(defaultEnabledTools)
+	for _, t := range custom {
+		out = append(out, t.Key)
+	}
+	return out, nil
 }
 
 // SetEnabledTools persists the list of tool names that should enter the intercept
@@ -376,6 +384,8 @@ type JudgeConfig struct {
 	AskTimeoutAction       string  `json:"ask_timeout_action"`       // allow|deny
 	IncompleteScriptAction string  `json:"incomplete_script_action"` // ask|model
 	ConfidenceThreshold    float64 `json:"confidence_threshold"`     // Jev only; below this becomes ask
+	EnabledUnset           bool    `json:"enabled_unset,omitempty"`  // never set, see judgeApplies
+	KeepEnabled            bool    `json:"-"`                        // on save, leave Enabled as it is stored
 }
 
 // judgeConfig reads the judge configuration from settings, applying defaults for
@@ -394,6 +404,8 @@ func (i *Interceptor) judgeConfig() JudgeConfig {
 		IncompleteScriptAction: i.getSettingChoice(settingJudgeIncompleteScript, DefaultIncompleteScriptAction, "ask", "model"),
 		ConfidenceThreshold:    i.getSettingFloat(settingJudgeConfidence, defaultJudgeConfidence),
 	}
+	_, set, err := i.db.GetSetting(settingJudgeEnabled)
+	c.EnabledUnset = err == nil && !set
 	// Prompt: stored value if non-empty, else the built-in template.
 	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
 		c.Prompt = v
@@ -463,8 +475,10 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if c.ConfidenceThreshold < 0 || c.ConfidenceThreshold > 1 {
 		return fmt.Errorf("confidence_threshold must be between 0 and 1")
 	}
-	if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
-		return err
+	if !c.KeepEnabled {
+		if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
+			return err
+		}
 	}
 	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
 		return err
@@ -508,20 +522,20 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 // Judge runs the LLM fallback judge for a tool call that matched no rule. It
 // returns (Decision, true) when the judge produced a terminal verdict, or
 // (Decision{}, false) when the fallback does not apply to the tool or is not
-// wired (the caller then holds command tools, see HoldUnjudged). On model error or an unparseable reply it
-// retries up to RetryCount times, then falls back to the configured FailAction.
-// Ask verdicts carry the human-approval
+// wired (the caller then holds command, custom and MCP tools, see HoldUnjudged).
+// On model error or an unparseable reply it retries up to RetryCount times, then
+// falls back to the configured FailAction. Ask verdicts carry the human-approval
 // timeout so the existing HandleAsk consumes them unchanged.
 func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
 	cfg := i.judgeConfig()
 	i.mu.RLock()
 	rv := i.reviewer
 	i.mu.RUnlock()
-	if rv == nil || !i.judgeApplies(tool) {
+	if rv == nil || platformChanges[tool] || !i.judgeApplies(tool) {
 		return Decision{}, false
 	}
-	if i.isCommandTool(tool) {
-		// A command never runs on a failed judge or an unanswered question.
+	if i.needsVerdict(tool) {
+		// Such a call never runs on a failed judge or an unanswered question.
 		if cfg.FailAction == "allow" {
 			cfg.FailAction = "ask"
 		}
@@ -610,7 +624,8 @@ func judgeActionLabel(action string) string {
 // Match evaluates the rule list (priority DESC) against a tool call.
 // Returns (Decision, true) for the first matching enabled rule, or
 // (Decision{}, false) if no rule matches. When the rules cannot be loaded it
-// returns a deny decision.
+// returns a deny decision, and so does a deny or ask rule whose pattern does not
+// compile, for every call that reaches it.
 func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	rules, err := i.rules()
 	if err != nil {
@@ -627,22 +642,27 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		if r.CommandOnly && !command() {
 			continue
 		}
-		if ruleMatches(r, toolName, input, values) {
-			msg := r.Message
-			if msg == "" {
-				msg = defaultMessage(r.Action, r.Name)
-			}
-			configJSON, _ := json.Marshal(r.InterceptRule)
-			return Decision{
-				RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-				Action:         r.Action,
-				Message:        msg,
-				RuleID:         r.ID,
-				TimeoutEnabled: r.TimeoutEnabled,
-				TimeoutSeconds: r.TimeoutSeconds,
-				TimeoutAction:  r.TimeoutAction,
-			}, true
+		if r.MatchType == "regex" && r.re == nil {
+			// What the rule would have stopped is unknown.
+			r.Action = "deny"
+			r.Message = "intercept rule [" + r.Name + "] has an invalid pattern; calls are denied until it is fixed or disabled"
+		} else if !ruleMatches(r, toolName, input, values) {
+			continue
 		}
+		msg := r.Message
+		if msg == "" {
+			msg = defaultMessage(r.Action, r.Name)
+		}
+		configJSON, _ := json.Marshal(r.InterceptRule)
+		return Decision{
+			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
+			Action:         r.Action,
+			Message:        msg,
+			RuleID:         r.ID,
+			TimeoutEnabled: r.TimeoutEnabled,
+			TimeoutSeconds: r.TimeoutSeconds,
+			TimeoutAction:  r.TimeoutAction,
+		}, true
 	}
 	return Decision{}, false
 }

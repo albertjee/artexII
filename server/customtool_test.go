@@ -11,14 +11,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/toolguard"
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
 	// command: string params shell-quoted; array → JSON (also quoted).
-	got := renderTemplate("nmap -p {ports} {target}", map[string]any{
+	got, err := toolguard.RenderCommand("nmap -p {ports} {target}", map[string]any{
 		"target": "10.0.0.1; rm -rf /", // injection attempt → must be single-quoted
 		"ports":  []any{80.0, 443.0},
-	}, shellQuote)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(got, `'10.0.0.1; rm -rf /'`) {
 		t.Fatalf("target not shell-quoted: %q", got)
 	}
@@ -75,13 +80,13 @@ func TestEnsureSchema(t *testing.T) {
 	}
 }
 
-func TestShellQuote(t *testing.T) {
+func TestQuoteArg(t *testing.T) {
 	want := `'a'\''b'`
 	if runtime.GOOS == "windows" {
 		want = "'a''b'"
 	}
-	if got := shellQuote("a'b"); got != want {
-		t.Fatalf("shellQuote(a'b) = %q", got)
+	if got := toolguard.QuoteArg("a'b"); got != want {
+		t.Fatalf("QuoteArg(a'b) = %q", got)
 	}
 }
 

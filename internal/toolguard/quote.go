@@ -13,8 +13,10 @@ var powerShellQuotes = strings.NewReplacer("'", "''",
 
 // QuoteArg quotes a value as one literal argument for the shell Bash runs:
 // PowerShell on Windows, bash elsewhere.
-func QuoteArg(s string) string {
-	if runtime.GOOS == "windows" {
+func QuoteArg(s string) string { return quoteArg(s, runtime.GOOS == "windows") }
+
+func quoteArg(s string, windows bool) string {
+	if windows {
 		return "'" + powerShellQuotes.Replace(s) + "'"
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

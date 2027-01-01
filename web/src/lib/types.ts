@@ -1495,6 +1495,7 @@ export interface InterceptPendingSummary {
 // JudgeConfig: global config for model-fallback approval (the model decides only when no intercept rule matches).
 export interface JudgeConfig {
   enabled: boolean;
+  enabled_unset?: boolean; // GET only: never switched on or off, so it covers command, custom and MCP tools
   profile_id: number; // 0 = follow the active/default profile
   prompt: string; // decision prompt; when unset, GET backfills the full built-in template
   timeout_seconds: number; // timeout for each model approval call

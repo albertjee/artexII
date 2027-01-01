@@ -2414,6 +2414,7 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 //	format  = md-single (one combined .md) | md-zip (one .md per finding, zipped)
 //	          | csv | json
 //	ids     = comma-separated finding ids (required when scope=selected)
+//	redact  = credentials are removed unless this is exactly "false"
 //	The filter params severity/status/vulnclass/task_id/q/sort match the list endpoint (used by scope=filtered).
 func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -2469,9 +2470,22 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.RemoveAll(stage)
-	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip"); err != nil {
+	var red *exportRedactor
+	if q.Get("redact") != "false" {
+		red = newExportRedactor(r.Context(), s.evidenceStore())
+	}
+	// Only a raw ZIP copies bodies. Redaction reads the stored ones in place, so
+	// that one unreadable body is left out instead of failing the export.
+	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip" && red == nil); err != nil {
 		evidenceError(w, err)
 		return
+	}
+	// Scan before consolidation, which drops some of the member findings' text.
+	if red != nil {
+		if err = red.scanFindings(fs); err != nil {
+			evidenceError(w, err)
+			return
+		}
 	}
 	if casePlan != nil {
 		fs, err = s.consolidateFindingCaseExport(fs, casePlan, q.Get("include_originals") == "true")
@@ -2480,8 +2494,23 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var assets map[int64]*db.Asset
+	if format == "json" {
+		assets = s.resolveFindingAssets(fs)
+	}
 	now := time.Now()
-	stamp := now.Format("20060102-150405")
+	stamp := now.Format("20060102-150405") + "-raw"
+	if red != nil {
+		if err = red.scanFindings(fs); err != nil {
+			evidenceError(w, err)
+			return
+		}
+		for _, a := range assets {
+			red.scan(assetLabel(a))
+		}
+		fs = red.findings(fs)
+		stamp = now.Format("20060102-150405") + "-redacted"
+	}
 	setDownload := func(contentType, filename string) {
 		w.Header().Set("Content-Type", contentType)
 		// Keep an ASCII fallback for older clients and provide the real UTF-8
@@ -2496,7 +2525,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
-		if err := buildFindingsEvidenceZip(path, fs, stage, now, s.m.dir); err != nil {
+		if err := buildFindingsEvidenceZip(path, fs, stage, now, s.m.dir, red); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -2509,17 +2538,25 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		setDownload("application/zip", "findings-"+stamp+".zip")
 		http.ServeContent(w, r, "findings.zip", now, file)
 	case "csv":
+		if red != nil {
+			red.noteUnreadable(fs)
+		}
 		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
 		_, _ = w.Write(report.FindingsCSV(fs))
 	case "json":
-		assets := s.resolveFindingAssets(fs)
 		out := make([]FindingDTO, 0, len(fs))
 		for _, f := range fs {
 			for i := range f.TrafficBindings {
 				f.TrafficBindings[i].Snapshot.ReqHead = ""
 				f.TrafficBindings[i].Snapshot.RespHead = ""
 			}
-			out = append(out, findingFromDB(f, assets))
+			dto := findingFromDB(f, assets)
+			if red != nil {
+				for i := range dto.Assets {
+					dto.Assets[i].Label = red.text(dto.Assets[i].Label)
+				}
+			}
+			out = append(out, dto)
 		}
 		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
 		enc := json.NewEncoder(w)

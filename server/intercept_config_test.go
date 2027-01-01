@@ -167,3 +167,57 @@ func TestJudgeConfidenceThresholdKeepsExplicitZeroAndRejectsOutOfRange(t *testin
 		}
 	}
 }
+
+// A PUT without "enabled" leaves the setting as it is, and GET says when it has
+// never been set.
+func TestJudgeConfigEnabledOnlyChangesWhenSent(t *testing.T) {
+	judgeConfigSQLiteNow.Do(func() {
+		sqlite.MustRegisterDeterministicScalarFunction("now", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+			return "2026-01-01 00:00:00", nil
+		})
+	})
+	sqldb, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqldb.Close() })
+	if _, err := sqldb.Exec(`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	pg := &db.DB{DB: sqldb}
+	s := &Server{m: &Manager{pg: pg, interceptor: intercept.New(pg)}}
+	const base = `"fail_action":"ask","ask_timeout_action":"deny"`
+	for _, tc := range []struct {
+		name, fields, stored string
+		unset, enabled       bool
+	}{
+		{"omitted_while_unset", "", "", true, true},
+		{"null_while_unset", `,"enabled":null`, "", true, true},
+		{"echoed_unset_flag_is_ignored", `,"enabled":false,"enabled_unset":true`, "false", false, false},
+		{"omitted_keeps_off", "", "false", false, false},
+		{"turned_on", `,"enabled":true`, "true", false, true},
+		{"omitted_keeps_on", "", "true", false, true},
+	} {
+		w := httptest.NewRecorder()
+		s.interceptSetJudgeConfig(w, httptest.NewRequest("PUT", "/api/intercept/judge", strings.NewReader("{"+base+tc.fields+"}")))
+		if w.Code != 200 {
+			t.Fatalf("%s: status=%d body=%s", tc.name, w.Code, w.Body.String())
+		}
+		stored, _, err := pg.GetSetting("llm_judge_enabled")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w = httptest.NewRecorder()
+		s.interceptGetJudgeConfig(w, httptest.NewRequest("GET", "/api/intercept/judge", nil))
+		var got struct {
+			Enabled bool `json:"enabled"`
+			Unset   bool `json:"enabled_unset"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if stored != tc.stored || got.Unset != tc.unset || got.Enabled != tc.enabled {
+			t.Errorf("%s: stored=%q GET=%+v, want stored=%q unset=%v enabled=%v", tc.name, stored, got, tc.stored, tc.unset, tc.enabled)
+		}
+	}
+}

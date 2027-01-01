@@ -102,9 +102,11 @@ def main():
         if launcher:
             start = [os.environ['COMSPEC'], '/d', '/v:off', '/c', '.\\artexII.bat']
             stop = [*start, '--stop', '-data', data]
+        # A file, not a pipe: nothing reads a pipe while the test runs, and a full one blocks ARTEX.
+        log = tempfile.TemporaryFile()
         process = subprocess.Popen(
             [*start, *args], cwd=cwd if launcher else None,
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            env=env, stdout=log, stderr=subprocess.STDOUT,
         )
         try:
             wait_healthy(base, process)
@@ -192,7 +194,10 @@ def main():
                 if process.poll() is None:
                     process.kill()
                     process.wait(timeout=10)
-            output = process.stdout.read() if process.stdout else ''
+            log.seek(0)
+            output = log.read().decode('utf-8', 'replace')
+            if sys.exc_info()[0] is not None:
+                print('--- ARTEX output (end) ---', output[-8000:], sep='\n', file=sys.stderr)
     print(f'e2e ok: {binary} on port {port}')
     return output
 

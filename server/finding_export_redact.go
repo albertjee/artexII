@@ -53,13 +53,14 @@ type exportRedactor struct {
 	store    *evidence.Store // where the bodies are read from
 	secrets  map[string]bool
 	replacer *strings.Replacer
+	words    map[string]bool // cookie values that read as ordinary words
 	scanned  map[string]bool // bodies already scanned
 	// unreadable holds the hashes of bodies whose stored copy is lost or damaged.
 	unreadable map[string]bool
 }
 
 func newExportRedactor(ctx context.Context, store *evidence.Store) *exportRedactor {
-	return &exportRedactor{ctx: ctx, store: store, secrets: map[string]bool{}, scanned: map[string]bool{}, unreadable: map[string]bool{}}
+	return &exportRedactor{ctx: ctx, store: store, secrets: map[string]bool{}, words: map[string]bool{}, scanned: map[string]bool{}, unreadable: map[string]bool{}}
 }
 
 // notSecrets are words that commonly follow a sensitive name without being the
@@ -72,7 +73,7 @@ var notSecrets = map[string]bool{
 
 func (r *exportRedactor) add(value string) {
 	value = strings.TrimSpace(value)
-	if len(value) < minGlobalSecretLen || strings.Contains(value, "[REDACTED") || notSecrets[strings.ToLower(value)] || r.secrets[value] {
+	if len(value) < minGlobalSecretLen || strings.Contains(value, "[REDACTED") || notSecrets[strings.ToLower(value)] || r.words[value] || r.secrets[value] {
 		return
 	}
 	r.secrets[value] = true
@@ -338,6 +339,10 @@ func (r *exportRedactor) scrubAt(s string, depth int) string {
 	s = replaceValues(s, inlineCookieRE, r.inlineCookie)
 	s = replaceValues(s, curlCookieRE, r.curlCookie)
 	s = replaceValues(s, inlineAuthRE, r.inlineAuth)
+	s = replaceValues(s, flagPasswordRE, r.namedPassword)
+	s = replaceValues(s, envPasswordRE, r.namedPassword)
+	s = r.commandPasswords(s)
+	s = replaceValues(s, yamlNameRE, r.yamlValue)
 	if strings.Contains(s, "|") {
 		s = r.tables(s)
 	}
@@ -442,14 +447,18 @@ func (r *exportRedactor) inlineCookie(m []string, rest string) (int, string) {
 			break
 		}
 		out.WriteString(rest[end : end+loc[4]])
-		out.WriteString(r.hide(rest[end+loc[4] : end+loc[5]]))
+		// What follows the first pair of Set-Cookie is attributes.
+		if value := rest[end+loc[4] : end+loc[5]]; m[1] == "" || end == 0 || cookieAttribute(rest[end+loc[2]:end+loc[3]]) {
+			out.WriteString(r.hideCookie(value))
+		} else {
+			out.WriteString(value)
+		}
 		end += loc[1]
 		next := end
 		for next < len(rest) && (rest[next] == ';' || rest[next] == ' ') {
 			next++
 		}
-		// What follows the first pair of Set-Cookie is attributes.
-		if m[1] != "" || next == end || !cookieValueRE.MatchString(rest[next:]) {
+		if next == end || !cookieValueRE.MatchString(rest[next:]) {
 			break
 		}
 		out.WriteString(rest[end:next])
@@ -642,11 +651,13 @@ func (r *exportRedactor) headerValue(m []string, rest string) (int, string) {
 		}
 		return end, lead + strings.Join(parts, ";")
 	case name == "set-cookie":
-		first, attributes, more := strings.Cut(value, ";")
-		if more {
-			attributes = ";" + attributes
+		parts := strings.Split(value, ";")
+		for i, part := range parts {
+			if i == 0 || cookieAttribute(part) {
+				parts[i] = r.cookiePair(part)
+			}
 		}
-		return end, lead + r.cookiePair(first) + attributes
+		return end, lead + strings.Join(parts, ";")
 	case strings.HasSuffix(name, "authorization"), strings.HasSuffix(name, "authentication"):
 		scheme, credential, ok := strings.Cut(value, " ")
 		if ok && len(scheme) <= 16 {
@@ -670,7 +681,7 @@ func (r *exportRedactor) cookiePair(pair string) string {
 	if !ok || strings.TrimSpace(value) == "" {
 		return pair
 	}
-	return name + "=" + r.hide(strings.Trim(value, "\" `"))
+	return name + "=" + r.hideCookie(strings.Trim(value, "\" `"))
 }
 
 // quotedKeyValue handles JSON and similar "name": value text, also when the
@@ -772,11 +783,7 @@ func (r *exportRedactor) labelValue(_ []string, rest string) (int, string) {
 	if word == "" {
 		return 0, ""
 	}
-	// A short plain word is as likely to be prose as a secret: remove it here only.
-	if len(word) < 12 && strings.Trim(word, "abcdefghijklmnopqrstuvwxyz") == "" {
-		return len(lead) + len(word), lead + redactedMark
-	}
-	return len(lead) + len(word), lead + r.hide(word)
+	return len(lead) + len(word), lead + r.hideWord(word)
 }
 
 // formBody redacts an urlencoded body field by field. Only "&" separates fields,

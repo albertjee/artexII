@@ -177,7 +177,7 @@ func TestExportRedactorKeepsTableProse(t *testing.T) {
 // A crafted line must not make redaction take quadratic time.
 func TestExportRedactorIsLinear(t *testing.T) {
 	for _, unit := range []string{`\r\ncookie:\r\n`, `\ncookie:`, `"cookie:`, "token=[REDACTED", "| password ", `-b "a=`,
-		`{"name":"password",`, "%3D%22", "Authorization: ", "<add key=", "token:;", "authorization:[REDACTED", "authorization=x12345678&"} {
+		`{"name":"password",`, "%3D%22", "mysql ", "--password ", "hydra -p ", "name: pwd\nvalue:", "Authorization: ", "<add key=", "token:;", "authorization:[REDACTED", "authorization=x12345678&"} {
 		// "x " keeps the line from being read as one header.
 		in := "x " + strings.Repeat(unit, (1<<20)/len(unit))
 		start := time.Now()

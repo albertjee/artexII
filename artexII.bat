@@ -38,7 +38,8 @@ goto dbfailed
 
 :dbstart
 echo [artexII] Starting PostgreSQL on "%READYHOST%:%READYPORT%"...
-"%PGCTL_EXE%" -D "%PGDATA%" -l "%PGLOG%" -o "-h %READYHOST% -p %READYPORT%" start
+rem A separate console keeps Ctrl+Break or closing this window from stopping the database.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; . (Join-Path $env:ARTEX_ROOT 'windows-postgres.ps1'); Start-ArtexPostgres"
 if errorlevel 1 goto dbfailed
 for /l %%i in (1,1,30) do (
     "%PGREADY_EXE%" -h "%READYHOST%" -p "%READYPORT%" -q >nul 2>&1

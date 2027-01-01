@@ -75,3 +75,13 @@ function Get-ArtexPostgresEndpoint {
   if ($hostname -notmatch '^[a-zA-Z0-9_.:%-]+$' -or $port -notmatch '^\d{1,5}$') { return 'defer|defer' }
   return "$hostname|$port"
 }
+
+# pg_ctl runs in its own hidden console, so console events sent to the launcher do
+# not reach the server. Reads PGCTL_EXE, PGDATA, PGLOG, READYHOST and READYPORT.
+function Start-ArtexPostgres {
+  $arguments = '-D "{0}" -l "{1}" -o "-h {2} -p {3}" start' -f $env:PGDATA.TrimEnd('\'), $env:PGLOG, $env:READYHOST, $env:READYPORT
+  $process = Start-Process -FilePath $env:PGCTL_EXE -ArgumentList $arguments -WindowStyle Hidden -PassThru
+  $null = $process.Handle # keeps ExitCode readable in Windows PowerShell
+  $process.WaitForExit()
+  exit $process.ExitCode
+}

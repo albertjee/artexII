@@ -54,6 +54,10 @@ func TestToolSubprocessEnvironment(t *testing.T) {
 		"ARTEX_PG_DSN=" + dsn,
 		"ARTEX_TEST_SERVER_MARKER=" + serverMarker,
 		"ANTHROPIC_API_KEY=" + modelKey,
+		// The fake key configures a provider: keep anything it sends on this host.
+		"ARTEX_LLM_PROVIDER=anthropic",
+		"ARTEX_LLM_BASE_URL=http://127.0.0.1:1",
+		"ANTHROPIC_BASE_URL=http://127.0.0.1:1",
 	})
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -77,7 +81,7 @@ func TestToolSubprocessEnvironmentChild(t *testing.T) {
 
 	// One enabled stdio server with no cached tools: startup discovery launches it.
 	discovered := filepath.Join(dir, "discovery.env")
-	disableOtherMCP(t, m)
+	defer disableOtherMCP(t, m)() // runs before m.Close
 	args, _ := json.Marshal([]string{dumpEnvArg, discovered})
 	id, err := m.pg.SaveMCP(&db.MCPServer{
 		Name: "toolenv_probe", Transport: "stdio", Command: os.Args[0], Args: args,
@@ -201,10 +205,32 @@ func checkToolEnv(t *testing.T, where, dump string) {
 	}
 }
 
-func disableOtherMCP(t *testing.T, m *Manager) {
+// disableOtherMCP turns the enabled servers off and returns what turns exactly
+// those back on, so the database is left as it was found.
+func disableOtherMCP(t *testing.T, m *Manager) (restore func()) {
 	t.Helper()
-	if _, err := m.pg.Exec(`UPDATE mcp_servers SET enabled = false`); err != nil {
+	rows, err := m.pg.Query(`UPDATE mcp_servers SET enabled = false WHERE enabled RETURNING id`)
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		for _, id := range ids {
+			if _, err := m.pg.Exec(`UPDATE mcp_servers SET enabled = true WHERE id = $1`, id); err != nil {
+				t.Error(err)
+			}
+		}
 	}
 }
 

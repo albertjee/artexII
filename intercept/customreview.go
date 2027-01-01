@@ -48,8 +48,11 @@ func (d *customDefinition) renderHTTP(exec []byte, params map[string]any) error 
 	if d.Method == "" {
 		d.Method = "GET"
 	}
-	d.URL = toolguard.ExpandPlaceholders(spec.URL, values)
-	d.Body = toolguard.ExpandPlaceholders(spec.Body, values)
+	filled, err := toolguard.RenderHTTP(toolguard.HTTPRequest{URL: spec.URL, Body: spec.Body, Headers: spec.Headers}, params)
+	if err != nil {
+		return err
+	}
+	d.URL, d.Body = filled.URL, filled.Body
 	d.Headers = make(map[string]string, len(spec.Headers))
 	for name, template := range spec.Headers {
 		d.Headers[name] = maskHeader(name, template, values)

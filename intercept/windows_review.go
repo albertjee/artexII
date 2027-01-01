@@ -59,6 +59,10 @@ func (w windowsReviewWords) word(word *syntax.Word) (string, bool) {
 
 var powershellVariable = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 
+// A quote inside a bare word can mean different things to the two parsers. This
+// form, as in --name="a b", does not.
+var quotedOptionValue = regexp.MustCompile(`^--?[A-Za-z][A-Za-z0-9_-]*=('[^'\r\n]*'|"[^"\r\n]*")$`)
+
 // Arguments that neither select a file nor change the working directory can
 // contain ordinary data. In PowerShell only forms that both shells read as one
 // argument are data. Anything else may hide a statement from the shared parser.
@@ -81,7 +85,10 @@ func (w windowsReviewWords) argumentMayRunCode(word *syntax.Word) bool {
 	if source == "" || strings.HasPrefix(source, "--%") || strings.HasPrefix(source, "@") {
 		return true
 	}
-	for i, part := range word.Parts {
+	if len(word.Parts) > 1 && strings.ContainsAny(source, "'\"") && !quotedOptionValue.MatchString(source) {
+		return true
+	}
+	for _, part := range word.Parts {
 		raw := w.source(part)
 		switch part := part.(type) {
 		case *syntax.Lit:
@@ -104,12 +111,6 @@ func (w windowsReviewWords) argumentMayRunCode(word *syntax.Word) bool {
 			}
 		default:
 			return true
-		}
-		// PowerShell ends an argument that starts with a quote at the closing quote.
-		if _, literal := part.(*syntax.Lit); i == 0 && !literal && len(word.Parts) > 1 {
-			if _, variable := part.(*syntax.ParamExp); !variable {
-				return true
-			}
 		}
 	}
 	return false
@@ -336,6 +337,10 @@ func (r *windowsScriptReview) call(words windowsReviewWords, stmt *syntax.Stmt, 
 		r.problem("PowerShell selects a command without a path from PATH; the script cannot be confirmed")
 		return
 	}
+	if words.runsHelper(program, args) {
+		r.uncertainStatement()
+		return
+	}
 	if downloader, writes := words.writesFiles(program, args); downloader {
 		r.opaqueWrite = r.opaqueWrite || writes
 		return
@@ -355,6 +360,7 @@ var windowsReviewLaunchers = reviewNames(`. source powershell pwsh cmd invoke-co
 	start-process saps start start-job sajb start-threadjob invoke-item ii invoke-cimmethod invoke-wmimethod
 	register-scheduledtask register-scheduledjob schtasks set-alias new-alias import-alias sal nal ipal import-module ipmo
 	cscript wscript mshta rundll32 regsvr32 msbuild pythonw pyw uv uvx pipx npx bunx wsl conhost forfiles
+	foreach-object %
 	exec command builtin env timeout sudo xargs nohup eval nice setsid time trap alias`)
 
 // These neither change files nor run programs, given arguments that are data.
@@ -388,11 +394,41 @@ func windowsReviewScriptName(name string) bool {
 		return false
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".bat", ".cmd", ".vbs", ".vbe", ".jse", ".wsf", ".wsh", ".hta", ".psm1", ".psd1", ".pyw", ".pyz":
+	case ".bat", ".cmd", ".vbs", ".vbe", ".jse", ".wsf", ".wsh", ".hta", ".psm1", ".psd1", ".pyw", ".pyz",
+		".go", ".java", ".jar", ".groovy", ".kts", ".csx", ".fsx", ".r", ".awk", ".tcl", ".nse", ".ahk":
 		return true
 	}
 	return knownScriptExtension(name)
 }
+
+// runsHelper reports git and tar commands whose arguments may start a program.
+func (w windowsReviewWords) runsHelper(program string, args []*syntax.Word) bool {
+	if program != "git" && program != "tar" {
+		return false
+	}
+	for i, arg := range args {
+		value := strings.Trim(w.source(arg), "'\"")
+		if strings.Contains(value, "\"") {
+			return true // the program may receive several arguments
+		}
+		if program == "tar" {
+			if strings.HasPrefix(value, "--") || ((i == 0 || strings.HasPrefix(value, "-")) && strings.ContainsAny(value, "IF")) {
+				return true
+			}
+			continue
+		}
+		if i == 0 && !gitFileCommand.MatchString(value) {
+			return true
+		}
+		if value == "-c" || strings.HasPrefix(value, "--config") || strings.Contains(value, "exec") ||
+			strings.HasPrefix(value, "--upload") || strings.HasPrefix(value, "-u") || strings.Contains(value, "::") {
+			return true
+		}
+	}
+	return false
+}
+
+var gitFileCommand = regexp.MustCompile(`^(--version|status|log|diff|show|add|branch|checkout|switch|restore|reset|clone|fetch|pull|init|ls-files|rev-parse|remote|tag|stash)$`)
 
 var outputOption = regexp.MustCompile(`(?i)^['"]?(-[a-z]*o|--output|--remote-name|-k|--config)`)
 
@@ -497,7 +533,24 @@ func (r *windowsScriptReview) redirects(words windowsReviewWords, redirects []*s
 // Items on these drives define commands or change how commands are found.
 var powershellCommandDrive = regexp.MustCompile(`(?i)(alias|function|env|variable):`)
 
+func commandDriveArgument(words windowsReviewWords, args []*syntax.Word) bool {
+	for _, arg := range args {
+		if powershellCommandDrive.MatchString(words.source(arg)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *windowsScriptReview) fileCommand(words windowsReviewWords, name string, args []*syntax.Word) bool {
+	if words.powershell && commandDriveArgument(words, args) {
+		switch name {
+		case "mkdir", "md", "copy-item", "move-item", "new-item", "remove-item", "rename-item", "set-item", "clear-item",
+			"copy", "cp", "cpi", "move", "mv", "mi", "ni", "del", "erase", "rd", "ri", "rm", "rmdir", "ren", "rni", "si", "cli":
+			r.uncertainStatement()
+			return true
+		}
+	}
 	if name == "mkdir" || name == "md" {
 		return true // creates directories only
 	}
@@ -516,12 +569,6 @@ func (r *windowsScriptReview) fileCommand(words windowsReviewWords, name string,
 		"copy", "cp", "cpi", "move", "mv", "mi", "new-itemproperty", "ni",
 		"del", "erase", "rd", "ri", "rm", "rmdir", "ren", "rni", "si", "cli":
 		r.opaqueWrite = true
-		for _, arg := range args {
-			if powershellCommandDrive.MatchString(words.source(arg)) {
-				r.uncertainStatement()
-				break
-			}
-		}
 		return true
 	default:
 		return false
@@ -594,11 +641,23 @@ func (r *windowsScriptReview) addFile(words windowsReviewWords, name string) {
 	r.refs = append(r.refs, ref)
 }
 
+// nativeArgument is word for an argument that a program receives unchanged.
+// Windows PowerShell drops empty arguments and does not escape double quotes or
+// a backslash before the closing quote it adds. Earlier arguments cannot be
+// changed by later ones.
+func (w windowsReviewWords) nativeArgument(word *syntax.Word) (string, bool) {
+	value, known := w.word(word)
+	if w.powershell && (value == "" || strings.Contains(value, "\"") || strings.HasSuffix(value, "\\")) {
+		return "", false
+	}
+	return value, known
+}
+
 func (r *windowsScriptReview) interpreter(words windowsReviewWords, name string, args []*syntax.Word, depth int, externalInput bool) {
 	shell := name == "bash" || name == "sh" || name == "zsh" || name == "fish"
 	python := strings.HasPrefix(name, "python") || name == "py"
 	for i := 0; i < len(args); i++ {
-		value, known := words.word(args[i])
+		value, known := words.nativeArgument(args[i])
 		if !known {
 			r.problem("cannot establish the script selected by the interpreter argument")
 			return
@@ -611,7 +670,7 @@ func (r *windowsScriptReview) interpreter(words windowsReviewWords, name string,
 				r.problem("Shell inline execution is missing the command content")
 				return
 			}
-			inline, known := words.word(args[i+1])
+			inline, known := words.nativeArgument(args[i+1])
 			if !known {
 				r.uncertainStatement()
 				return
@@ -624,7 +683,7 @@ func (r *windowsScriptReview) interpreter(words windowsReviewWords, name string,
 			if !python {
 				// Later options such as node -r can still load a file.
 				for _, arg := range args[i+1:] {
-					if option, known := words.word(arg); !known || strings.HasPrefix(option, "-") {
+					if option, known := words.nativeArgument(arg); !known || strings.HasPrefix(option, "-") {
 						r.problem("cannot establish the files loaded by options after inline interpreter code")
 						return
 					}
@@ -639,7 +698,7 @@ func (r *windowsScriptReview) interpreter(words windowsReviewWords, name string,
 			return
 		case value == "--":
 			if i+1 < len(args) {
-				file, known := words.word(args[i+1])
+				file, known := words.nativeArgument(args[i+1])
 				if !known {
 					r.problem("cannot establish the script selected by the interpreter argument")
 					return
@@ -652,7 +711,7 @@ func (r *windowsScriptReview) interpreter(words windowsReviewWords, name string,
 				r.problem("cannot establish the script selected by the interpreter option")
 				return
 			}
-			if _, known := words.word(args[i+1]); !known {
+			if _, known := words.nativeArgument(args[i+1]); !known {
 				r.problem("cannot establish the script selected by the interpreter option")
 				return
 			}

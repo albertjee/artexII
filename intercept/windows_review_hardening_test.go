@@ -30,6 +30,10 @@ func TestWindowsReviewHiddenStatements(t *testing.T) {
 		"Write-Output 'a‚; python fixture.py #'",
 		"Write-Output 'a‛; python fixture.py #'",
 		"Write-Output \"a„; python fixture.py #\"",
+		"Write-Output :b';python fixture.py;#'",
+		"Write-Output a,@'\n'\"\n'@\npython fixture.py\n#\"",
+		"Write-Output -InputObject:@'\n'\"\n'@\npython fixture.py\n#\"",
+		"Write-Output a,#'\nb\npython fixture.py\n#'",
 		"return python fixture.py",
 		"exit python fixture.py",
 		"throw python fixture.py",
@@ -47,6 +51,11 @@ func TestWindowsReviewLaunchersAreNotOmitted(t *testing.T) {
 		"Invoke-Item .\\a.bat", "ii .\\a.bat", "cscript a.vbs", "cscript.exe a.vbs", "wscript a.js",
 		"pythonw a.py", "uv run a.py", "npx tsx a.ts", "wsl bash a.sh", "othertool a.py", "a.bat", "a.ps1",
 		"Set-Item alias:foo .\\a.ps1; foo", "php -e a.php", "php -c . a.php", "node -e 1 -r ./a.js",
+		"git bisect run python a.py", "git -c 'alias.x=!python a.py' x", "git clone --upload-pack=./a.sh repo",
+		"git clone 'a\" -c b'", "tar -cf a.tar --checkpoint=1 --checkpoint-action=exec=./a.sh .", "tar -I ./a.sh -xf a.tar",
+		"Get-Command .\\a.ps1 | ForEach-Object ScriptBlock | ForEach-Object Invoke", "Get-Command .\\a.ps1 | % ScriptBlock",
+		"go run a.go", "mkdir env:NODE_OPTIONS -Value '--require=./a.js'", "md 'env:BASH_ENV' -Value a.sh",
+		"bash -c '' ./a.sh", "bash -c 'echo a\\' 'x\\\";./a.sh #'", "node -e 'x\" -r ./a.js'",
 		"bash -c 'nohup ./a.sh'", "bash -c 'eval ./a.sh'", "bash -c 'nice ./a.sh'",
 		"bash -c 'echo \";./a.sh\"'",
 	} {
@@ -139,6 +148,25 @@ func TestWindowsReviewOrdinaryCommandsKeepPreview(t *testing.T) {
 		input := buildWindowsReview(t, directory, "Bash", command)
 		if input.ScriptCaptureStatus != "not_applicable" {
 			t.Errorf("%q: status %q, scripts %+v", command, input.ScriptCaptureStatus, input.Scripts)
+		}
+	}
+}
+
+// Windows PowerShell drops empty arguments and does not escape quotes, so the
+// program can receive a different script than the command appears to name.
+func TestWindowsReviewChangedNativeArguments(t *testing.T) {
+	directory := t.TempDir()
+	writeWindowsReviewScript(t, directory, "fixture.py", windowsReviewFixture)
+	for _, command := range []string{
+		"python -W '' fixture.py other.py", "python -W \"\" fixture.py other.py", "python -W 'a b\\' fixture.py '\"' other.py",
+		"python '' fixture.py", "python -W 'a\"b' fixture.py",
+	} {
+		input := buildWindowsReview(t, directory, "Bash", command)
+		assertWindowsReviewIncomplete(t, input)
+		for _, script := range input.Scripts {
+			if script.Content != "" {
+				t.Errorf("%q: attached a script the program may not receive: %+v", command, script)
+			}
 		}
 	}
 }

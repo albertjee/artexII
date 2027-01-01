@@ -1,4 +1,4 @@
-Rev 1.2 | 2026-12-31
+Rev 1.3 | 2026-12-31
 
 # Changelog
 
@@ -9,14 +9,19 @@ All notable changes to this project are documented in this file. The format is b
 ### Security
 
 - **A gated command no longer runs just because nothing matched it.** A shell, `Monitor` or custom command/script call that no rule or model verdict covers now waits for human approval and is denied after the judge ask timeout (300 s by default). Before, it ran whenever the model judge was off. Custom command and script tools are always gated; a saved tool list still controls the built-in tools.
-- **Stored "allow" judge policies no longer apply to commands.** A failed judge asks a person, and an unanswered question is denied.
+- **Stored "allow" judge policies no longer apply to commands, MCP calls or custom HTTP calls.** A failed judge asks a person, and an unanswered question is denied.
 - **Model judge on by default for commands, custom tools and MCP tools.** This adds a model call for each such call that no rule covers. Turning the judge off explicitly keeps it off; commands then go straight to approval.
 - **The planner and main agent now pass the approval gate.** Their tool calls ran with no hooks, so no rule applied to them.
 - **The gate fails closed** when rules cannot be loaded, reviews the real call behind a deferred tool, and shows rules, judge and approver the command of a custom tool.
-- **Built-in Windows rules** deny recursive deletion, disk formatting, registry and shadow-copy deletion and shutdown, and ask for account, service, firewall and encoded-command calls. Added once; edited or deleted rules are not restored. They apply on every platform. The deny rules apply to command tools only, so writing or searching for a command's text with another tool is not denied.
+- **Built-in Windows rules** deny recursive deletion, disk formatting, registry and shadow-copy deletion and shutdown, and ask for account, service, firewall and encoded-command calls. Added once; edited or deleted rules are not restored. They apply on every platform. The Windows rules apply to command tools only, so writing or searching for a command's text with another tool is not denied or held.
 - **A custom command tool parameter could break out of its PowerShell string.** Values were quoted for a Unix shell but run in PowerShell, and a value containing `{name}` could be substituted again.
 - **A custom tool edited or deleted during a session no longer runs** from that session's older copy.
 - **Stdio MCP servers no longer search their work directory** for programs that `cmd.exe` starts.
+- **Finding exports are redacted by default** (Markdown, ZIP, CSV and JSON). The raw export is a checkbox that starts unchecked; scripts need `redact=false`. A redacted ZIP has no screenshots or `.bin` files, and binary or very large bodies are left out. Redaction recognises where secrets usually appear, so check a bundle before sharing it.
+- **Unmatched MCP and custom HTTP calls wait for approval when the model judge is off**, and custom HTTP tools are always gated. The approver sees the method, URL, body and header names of a custom HTTP call. An `allow` rule on the tool name exempts a trusted MCP server.
+- **A command tool parameter is refused when it cannot be passed as one literal argument**, for example a value with a double quote on Windows or a `&` sent to a batch file. A template that puts quotes around a `{placeholder}` is refused on every platform: remove the quotes.
+- **A deny or ask rule with a broken pattern now denies** instead of being skipped, and an unreadable tool list gates every tool.
+- **The judge settings page** says when the setting has never been chosen, and saving the page no longer changes it.
 
 ### Fixed
 

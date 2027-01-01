@@ -82,9 +82,12 @@ def wait_healthy(base, process):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit('usage: e2e_binary.py /path/to/artex')
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != '--windows-launcher'):
+        raise SystemExit('usage: e2e_binary.py /path/to/artex [--windows-launcher]')
     binary = os.path.abspath(sys.argv[1])
+    launcher = len(sys.argv) == 3
+    if launcher and os.name != 'nt':
+        raise SystemExit('--windows-launcher requires Windows')
     dsn = os.environ.get('ARTEX_PG_DSN')
     if not dsn:
         raise SystemExit('ARTEX_PG_DSN is required')
@@ -92,9 +95,18 @@ def main():
     base = f'http://127.0.0.1:{port}'
     with tempfile.TemporaryDirectory(prefix='artex-e2e-') as data:
         env = dict(os.environ, ARTEX_PG_DSN=dsn, NORMA_RIPGREP_NO_INSTALL='1')
+        args = ['-addr', f'127.0.0.1:{port}', '-proxy', '', '-data', data]
+        cwd = os.path.dirname(binary)
+        start = [binary]
+        stop = [binary, '-stop', '-data', data]
+        if launcher:
+            start = [os.environ['COMSPEC'], '/d', '/v:off', '/c', '.\\artexII.bat']
+            stop = [*start, '--stop', '-data', data]
+        # A file, not a pipe: nothing reads a pipe while the test runs, and a full one blocks ARTEX.
+        log = tempfile.TemporaryFile()
         process = subprocess.Popen(
-            [binary, '-addr', f'127.0.0.1:{port}', '-proxy', '', '-data', data],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            [*start, *args], cwd=cwd if launcher else None,
+            env=env, stdout=log, stderr=subprocess.STDOUT,
         )
         try:
             wait_healthy(base, process)
@@ -157,15 +169,35 @@ def main():
             update = api(base, '/update/check?force=1', token=token)
             assert update.get('disabled') is True and update.get('has_update') is False, update
 
-            # Graceful shutdown: SIGTERM must end the process, not hang.
-            process.send_signal(signal.SIGTERM)
+            if os.name == 'nt':
+                second = subprocess.run([binary, *args], env=env, capture_output=True, timeout=15)
+                assert second.returncode == 76, f'second Windows instance exited with {second.returncode}'
+                subprocess.run(stop, cwd=cwd if launcher else None, env=env, check=True, timeout=25)
+            else:
+                process.send_signal(signal.SIGTERM)
             process.wait(timeout=30)
             assert process.returncode == 0, f'shutdown exit code {process.returncode}'
+            if os.name == 'nt':
+                relaunch = subprocess.run(
+                    [binary, '--supervised-relaunch', '-data', data], env=env, capture_output=True, timeout=10,
+                )
+                assert relaunch.returncode == 0 and b'relaunch cancelled' in relaunch.stderr
         finally:
             if process.poll() is None:
-                process.kill()
-                process.wait(timeout=10)
-            output = process.stdout.read() if process.stdout else ''
+                if os.name == 'nt':
+                    # Stop the owned binary even when the supervisor is the Popen child.
+                    try:
+                        subprocess.run([binary, '-stop', '-data', data], env=env, timeout=25)
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+            log.seek(0)
+            output = log.read().decode('utf-8', 'replace')
+            if sys.exc_info()[0] is not None:
+                print('--- ARTEX output (end) ---', output[-8000:], sep='\n', file=sys.stderr)
     print(f'e2e ok: {binary} on port {port}')
     return output
 

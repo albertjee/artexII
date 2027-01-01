@@ -1,4 +1,4 @@
-Rev 1.4 | 2026-12-31
+Rev 1.10 | 2026-12-31
 
 # Changelog
 
@@ -8,6 +8,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- **Tools no longer inherit ARTEX's whole environment.** Shells, command and script tools and stdio MCP servers get an allowlisted set of variables. Other variables, such as `JAVA_HOME` or `GITHUB_TOKEN`, are dropped and their names are logged at startup. To pass one to tools, put it in a `.env` file next to `config.json` and restart. The `Monitor` tool does not receive the `.env` variables. Docker deployments do not mount a `.env` file, so custom variables set in `.env.safe` no longer reach tools there. From `.env`, ARTEX refuses to pass its database password and connection string and model API keys, including percent-encoded copies. It also refuses temp names and names that change how commands or modules are found or what runs before them, such as `PATH`, `PATHEXT`, `ComSpec`, `SystemRoot`, `windir`, `APPDATA`, `USERPROFILE`, `HOME`, `PSModulePath`, `PYTHONPATH`, `NODE_OPTIONS`, `BASH_ENV` and `LD_PRELOAD`.
+- **`ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` are no longer passed to tools when they contain a user name, password or query string.** The name is logged at startup. ARTEX itself still uses the value for a model profile that has no endpoint.
+- **On Windows, everything a tool starts ends when ARTEX exits or is killed,** including stdio MCP servers behind a `.cmd` shim.
+- **On Windows, the per-command memory and process limits are now enforced** for Bash tool commands (foreground and background) and custom command and script tools. Each command, with everything it starts, may commit 2048 MiB of memory (`ARTEX_TOOL_MEMORY_LIMIT_MB`) and run 256 processes at once (`ARTEX_TOOL_PIDS_LIMIT`). Set either variable in ARTEX's own environment (not the tools' `.env` file) to change it, or to `0` to turn that limit off. A command that the memory limit made fail says so.
+- **On Windows, only one ARTEX runs per data directory.** `artexII.bat` no longer replaces a running instance: a second start exits with code 76, and `artexII.bat --stop` stops it. When upgrading from an older build, close the old app and its launcher window yourself once.
+- **Ctrl+Break in the launcher window no longer shuts down PostgreSQL.** A successful PostgreSQL start now prints nothing and the server writes to its log. If `pg_ctl` fails, the launcher window shows its message.
 - **A gated command no longer runs just because nothing matched it.** A shell, `Monitor` or custom command/script call that no rule or model verdict covers now waits for human approval and is denied after the judge ask timeout (300 s by default). Before, it ran whenever the model judge was off. Custom command and script tools are always gated; a saved tool list still controls the built-in tools.
 - **Stored "allow" judge policies no longer apply to commands, MCP calls or custom HTTP calls.** A failed judge asks a person, and an unanswered question is denied.
 - **Model judge on by default for commands, custom tools and MCP tools.** This adds a model call for each such call that no rule covers. Turning the judge off explicitly keeps it off; commands then go straight to approval.

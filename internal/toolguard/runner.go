@@ -7,21 +7,21 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"time"
 )
 
 // RunResult holds the outcome of a guarded subprocess execution.
 type RunResult struct {
-	Output           string
-	OutputTruncated  bool
-	ExitCode         int
-	TimedOut         bool
-	MemoryKilled     bool
-	KilledByCgroup   bool
-	PeakMemoryBytes  int64
-	MemoryLimitBytes int64
-	Err              error
+	Output               string
+	OutputTruncated      bool
+	ExitCode             int
+	TimedOut             bool
+	MemoryKilled         bool
+	WindowsMemoryLimited bool
+	KilledByCgroup       bool
+	PeakMemoryBytes      int64
+	MemoryLimitBytes     int64
+	Err                  error
 }
 
 // Run executes a one-shot subprocess and cleans up its process group when done.
@@ -58,7 +58,15 @@ func run(ctx context.Context, cfg Config, cmd *exec.Cmd, scope *cgroupScope, gro
 	defer w.Close()
 	cmd.Stdout, cmd.Stderr = w, w
 	cmd.WaitDelay = time.Second // also bounds os/exec's stdin pump, if present
-	cmd, err = startCommand(cmd, scope)
+	job, err := prepareCommandJob(cmd, cfg)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	if job != nil {
+		defer job.close()
+	}
+	process, wait, err := startControlledTool(cmd, scope, job)
 	if scope != nil {
 		scope.CloseFD()
 	}
@@ -74,10 +82,17 @@ func run(ctx context.Context, cfg Config, cmd *exec.Cmd, scope *cgroupScope, gro
 		_, _ = io.Copy(capture, r)
 		close(drained)
 	}()
-	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait() }()
+	type processResult struct {
+		exitCode int
+		err      error
+	}
+	waited := make(chan processResult, 1)
+	go func() {
+		exitCode, err := wait()
+		waited <- processResult{exitCode, err}
+	}()
 
-	root := cmd.Process.Pid
+	root := process.Pid
 	groupID := root
 	if group != 0 {
 		groupID = group
@@ -90,21 +105,23 @@ func run(ctx context.Context, cfg Config, cmd *exec.Cmd, scope *cgroupScope, gro
 		defer ticker.Stop()
 		samples = ticker.C
 	}
-	kill := func(exited bool) {
+	kill := func() {
+		if job != nil {
+			res.PeakMemoryBytes = job.memoryPeak()
+			job.stop()
+			return
+		}
 		if scope != nil && scope.active {
 			scope.Kill()
 		}
 		if group == 0 {
-			if runtime.GOOS == "windows" && exited {
-				return
-			}
-			killProcessGroup(cmd.Process)
+			killProcessGroup(process)
 		} else if scope == nil || !scope.active {
 			// Do not kill the background helper itself: it still needs to
 			// print the resource-limit error to the task's output file.
 			_, pids, _ := readProcessTreeMemory(root, groupID, group)
 			killProcessIDs(pids)
-			_ = cmd.Process.Kill()
+			_ = process.Kill()
 		}
 	}
 
@@ -112,13 +129,17 @@ func run(ctx context.Context, cfg Config, cmd *exec.Cmd, scope *cgroupScope, gro
 wait:
 	for {
 		select {
-		case res.Err = <-waited:
-			kill(true) // one-shot commands must not leave workers behind
+		case result := <-waited:
+			res.ExitCode, res.Err = result.exitCode, result.err
+			// As on Linux, a memory failure is a command the limit ended, not one
+			// that handled a refused allocation and succeeded.
+			res.WindowsMemoryLimited = job != nil && result.exitCode != 0 && job.memoryDenied()
+			kill() // one-shot commands must not leave workers behind
 			break wait
 		case <-ctx.Done():
 			res.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
-			kill(false)
-			<-waited
+			kill()
+			res.ExitCode = (<-waited).exitCode
 			res.Err = ctx.Err()
 			break wait
 		case now := <-samples:
@@ -137,18 +158,18 @@ wait:
 					// Include freshly observed descendants that changed process groups.
 					killProcessIDs(pids)
 				}
-				kill(false)
-				res.Err = <-waited
+				kill()
+				result := <-waited
+				res.ExitCode, res.Err = result.exitCode, result.err
 				break wait
 			}
 		}
 	}
 	res.KilledByCgroup = scope != nil && scope.active && scope.OOMKilled()
 	res.MemoryKilled = res.MemoryKilled || res.KilledByCgroup
-	if res.MemoryKilled {
+	if res.MemoryKilled || res.WindowsMemoryLimited {
 		res.TimedOut = false
 	}
-	res.ExitCode = cmd.ProcessState.ExitCode()
 
 	// Bound drain time even if an untracked process inherited the output pipe.
 	drainTimer := time.NewTimer(time.Second)
@@ -161,6 +182,31 @@ wait:
 	}
 	res.Output, res.OutputTruncated = capture.output(), capture.truncated
 	return res
+}
+
+func startControlledTool(cmd *exec.Cmd, scope *cgroupScope, job *commandJob) (*os.Process, func() (int, error), error) {
+	if job != nil {
+		return job.start(cmd)
+	}
+	cmd, err := startCommand(cmd, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cmd.Process, func() (int, error) {
+		err := cmd.Wait()
+		return cmd.ProcessState.ExitCode(), err
+	}, nil
+}
+
+// MemoryFailure describes an enforced limit when the operating system reports one.
+func (r RunResult) MemoryFailure() string {
+	if r.WindowsMemoryLimited {
+		return fmt.Sprintf("[command hit the Windows job memory limit (%d MiB; reduce memory use or adjust %s)]", r.MemoryLimitBytes/(1<<20), EnvToolMemoryLimitMB)
+	}
+	if r.MemoryKilled {
+		return FormatMemoryKilled(r.PeakMemoryBytes, r.MemoryLimitBytes, r.KilledByCgroup)
+	}
+	return ""
 }
 
 // FormatMemoryKilled returns a model-actionable termination reason.

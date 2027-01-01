@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/config"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
+	"github.com/jackc/pgx/v5/stdlib" // also registers the database/sql driver "pgx"
 )
 
 //go:embed schema.sql
@@ -135,10 +136,13 @@ func Open(dsn string) (*DB, error) {
 	if err := ensureDatabase(dsn); err != nil {
 		return nil, err
 	}
-	sqlDB, err := sql.Open("pgx", dsn)
+	// Parse once: sql.Open("pgx", dsn) would read the PG* variables again on every
+	// new connection, and the server removes them from its environment after start.
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse postgres config (%s): %w", config.Redact(dsn), err)
 	}
+	sqlDB := stdlib.OpenDB(*cfg)
 	// database/sql does not limit connections by default: when the pool has no idle
 	// connection it unconditionally opens a new one, all the way up to PostgreSQL's
 	// max_connections (default 100) before being refused, so queries at peak load get an

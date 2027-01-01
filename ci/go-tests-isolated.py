@@ -19,7 +19,9 @@ import uuid
 parser = argparse.ArgumentParser()
 parser.add_argument("--output", default="artifacts/go-tests")
 parser.add_argument("--package", action="append", dest="packages")
+parser.add_argument("--test", help="regular expression matching selected top-level test names")
 args = parser.parse_args()
+selected = re.compile(args.test) if args.test else None
 admin = os.environ["ARTEX_TEST_ADMIN_DSN"]
 output = Path(args.output).resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -143,7 +145,8 @@ with tempfile.TemporaryDirectory(prefix="artex-test-binaries-") as temporary:
             text=True,
         )
         tests = [
-            name for name in listing.splitlines() if re.fullmatch(r"Test\w+", name)
+            name for name in listing.splitlines()
+            if re.fullmatch(r"Test\w+", name) and (selected is None or selected.search(name))
         ]
         for name in tests:
             database = "artex_test_" + uuid.uuid4().hex
@@ -204,4 +207,6 @@ print(
     f"{len(summary['not_dropped'])} databases not dropped",
     flush=True,
 )
+if selected is not None and not summary["passed"] and not summary["failed"]:
+    raise SystemExit("Selected test pattern matched no tests")
 raise SystemExit(1 if summary["failed"] else 0)

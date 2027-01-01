@@ -1,3 +1,5 @@
+Rev 1.0 | 2026-12-31
+
 > [!NOTE]
 > **`v0.3.32-failsafe.3` is live:** built from audited upstream `v0.3.32` source with a full English console, Burp-style Repeater, HAR 1.2 traffic import/export, deterministic `ingest_scan_output` (`nmap`/`nuclei`/`httpx`/`ffuf`), launch scope & engagement credentials (`list_credentials`), `nuclei-scan` skill, multi-model worker pools, optional `/mcp` server, opt-in HTTP OAST callback fabric (`oast_token` / `oast_poll`), and `diff_identity` authorization comparison.
 
@@ -172,6 +174,8 @@ CGO_ENABLED=0 go build \
 ```
 
 Run `./artex -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788` with `ARTEX_PG_DSN` pointing at PostgreSQL.
+
+Tools get only an allowlisted set of environment variables. To pass another one to them, add a `NAME=value` line to a `.env` file next to `config.json` and restart ARTEX; its own database password, connection string and model API keys are not accepted there. On Windows, `artexII.bat --stop` stops the running instance.
 
 The bare binary is the server and the console, nothing else. Compared with the image it leaves out:
 

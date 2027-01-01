@@ -41,6 +41,14 @@ npm run build:static
 
 Or with `make`: `make verify-local ARTEX_TEST_ADMIN_DSN=... PGBIN=...`. It runs `go vet`, `internal/englishguard`, and `ci/go-tests-isolated.py` with one fresh database per Go test; `PGBIN` points at a directory containing `psql` (for portable PostgreSQL). Unix-only tests are skipped on Windows.
 
+For the focused native Windows smoke suite, set `PGBIN` to the PostgreSQL 17 bin directory and run
+`.\ci\windows-smoke.ps1`. It starts a disposable database cluster, runs the selected Windows
+checks, and builds and launches the embedded UI. The GitHub Windows smoke job runs the same script.
+
+ARTEX holds a Windows lease for its data directory until shutdown completes. Use `artexII.bat --stop`
+for the default directory or add `-data <directory>` for a custom instance. The command waits until
+the instance releases its directory.
+
 ### Docker Image & Implant Verification
 
 ```bash

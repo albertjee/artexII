@@ -79,11 +79,11 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	if res.OutputTruncated {
 		out += outputLimitNote
 	}
-	if res.MemoryKilled {
+	if failure := res.MemoryFailure(); failure != "" {
 		if strings.TrimSpace(out) == "" {
 			out = "(no output)"
 		}
-		return actool.Errorf(out + "\n\n" + FormatMemoryKilled(res.PeakMemoryBytes, res.MemoryLimitBytes, res.KilledByCgroup)), nil
+		return actool.Errorf(out + "\n\n" + failure), nil
 	}
 	if res.TimedOut {
 		return actool.Errorf(out + timeoutNote(timeout)), nil

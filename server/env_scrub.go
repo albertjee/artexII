@@ -1,29 +1,26 @@
 package server
 
 import (
+	"log"
 	"net/url"
-	"os"
 	"strings"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/toolenv"
 )
 
-// startupSecretEnvVars are sensitive bootstrap variables that only the server
-// process reads at startup. Scrubbing them right after initialization keeps
-// agent Bash shells, custom scripts, and stdio MCP servers from inheriting
-// host database or LLM credentials in os.Environ().
-var startupSecretEnvVars = []string{
-	"ARTEX_PG_DSN",
-	"ANTHROPIC_API_KEY",
-	"OPENAI_API_KEY",
-	"GEMINI_API_KEY",
-	"GOOGLE_API_KEY",
-	"ARTEX_LLM_PROXY",
-}
+// envLLMConfig is the LLM provider taken from the environment, which New falls
+// back to when no saved profile is active.
+var envLLMConfig = agent.FromEnv
 
-// ScrubStartupSecrets unsets bootstrap database, proxy, and LLM API key
-// environment variables from the current process environment.
-func ScrubStartupSecrets() {
-	for _, key := range startupSecretEnvVars {
-		_ = os.Unsetenv(key)
+// PrepareToolEnvironment reduces the process environment to what tool
+// subprocesses may inherit. Call it after NewManager, which still needs the
+// database variables, and before New, which starts work that can launch tools.
+func PrepareToolEnvironment(m *Manager) {
+	cfg, ok := agent.FromEnv()
+	envLLMConfig = func() (agent.Config, bool) { return cfg, ok }
+	if dropped := toolenv.Prune(); len(dropped) > 0 {
+		log.Printf("[env] not passed to tools: %s", strings.Join(dropped, ", "))
 	}
 }
 

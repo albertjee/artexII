@@ -155,6 +155,9 @@ func run() int {
 		log.Fatalf("open stores: %v", err)
 	}
 	defer mgr.Close()
+	// Before server.New: nothing that can launch a tool may start with the
+	// unpruned environment.
+	server.PrepareToolEnvironment(mgr)
 
 	// Surviving this long means a freshly swapped-in build actually works, so drop
 	// the upgrade marker and stop counting attempts. Until it fires, every boot
@@ -166,9 +169,6 @@ func run() int {
 	log.Printf("[config] tool resource limits: %s", toolguard.FromEnv().Summary())
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
 	defer srv.Close()
-	// Remove bootstrap DB/LLM secrets from the process environment now that the
-	// server has loaded them, so agent shells and tools never inherit them.
-	server.ScrubStartupSecrets()
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),

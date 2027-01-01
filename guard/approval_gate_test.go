@@ -644,7 +644,7 @@ func TestCommandReviewLeavesOutRequestFields(t *testing.T) {
 	addExecTool(t, d, "gate_extra", "command",
 		`{"command":"echo hi","proxy":"http://u:CONFIGURED@p","headers":{"Authorization":"CONFIGURED"}}`, `{}`)
 	_, ic := newGate(t, d, nil)
-	reviewed, err := ic.ReviewArguments("gate_extra", []byte(`{}`))
+	_, reviewed, err := ic.ReviewArguments("gate_extra", []byte(`{}`))
 	if err != nil || strings.Contains(string(reviewed), "CONFIGURED") {
 		t.Fatalf("review %s, %v", reviewed, err)
 	}

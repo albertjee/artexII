@@ -10,6 +10,7 @@ var (
 	fakeGitHub = "gh" + "p_" + strings.Repeat("a1B2", 9)
 	fakeAWS    = "AK" + "IA" + strings.Repeat("Q7", 8)
 	fakeJWT    = "ey" + "Jhbbbbbb.eyJzdWIiOiIx.c2lnbmF0dXJl"
+	fakeRandom = strings.Repeat("qR7x", 2) + "Lm2Vt9Kp4Zs"
 	fakeKey    = "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3\n-----END " + "RSA PRIVATE KEY-----"
 )
 
@@ -47,16 +48,25 @@ func TestMaskCodeCredentials(t *testing.T) {
 		`password = "C:/Data2"; shutil.rmtree(password)`,
 		`run("rsync -u host:/srv/data .")`,
 		`tool --token reboot`,
+		// A readable value shows, even with digits: it may be what is removed.
+		`session='backups2024'; shutil.rmtree(session)`,
+		`token='rm1.sh'; subprocess.run(['bash', token])`,
+		`pwd=data1;rm -rf $pwd`,
+		`password = "MyBackups2024Prod"; shutil.rmtree(password)`,
+		`basic important.db cleanup`,
+		`password = "hunter22"`,
 	} {
 		if got := maskCode(in); got != in {
 			t.Errorf("maskCode(%q) = %q, want it unchanged", in, got)
 		}
 	}
 	for in, want := range map[string]string{
-		`password = "hunter22"`:                `password = "***"`,
-		`h = "Bearer abc123def456"`:            `h = "Bearer ***"`,
-		`run("curl -u admin:hunter22 h.test")`: `run("curl -u admin:*** h.test")`,
-		"k = '" + fakeGitHub + "'":             "k = '***'",
+		`password = "` + fakeRandom + `"`:                 `password = "***"`,
+		`key_secret = "` + strings.Repeat("9f", 20) + `"`: `key_secret = "***"`,
+		`h = "Bearer ` + fakeRandom + `"`:                 `h = "Bearer ***"`,
+		`run("curl -u admin:` + fakeRandom + ` h.test")`:  `run("curl -u admin:*** h.test")`,
+		`run("git clone https://bob:hunter22@h.test/r")`:  `run("git clone https://***@h.test/r")`,
+		"k = '" + fakeGitHub + "'":                        "k = '***'",
 	} {
 		if got := maskCode(in); got != want {
 			t.Errorf("maskCode(%q) = %q, want %q", in, got, want)

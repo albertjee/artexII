@@ -26,9 +26,9 @@ type customDefinition struct {
 	UseRecordingProxy *bool             `json:"use_recording_proxy,omitempty"`
 }
 
-// renderHTTP fills in the request as the server's runHTTPTool will, with
-// configured credentials masked.
-func (d *customDefinition) renderHTTP(exec []byte, params map[string]any) error {
+// renderHTTP fills in the request as the server's runHTTPTool will: run as it
+// is sent, shown with configured credentials masked.
+func renderHTTP(run, shown *customDefinition, exec []byte, params map[string]any) error {
 	var spec struct {
 		Method            string            `json:"method"`
 		URL               string            `json:"url"`
@@ -44,29 +44,31 @@ func (d *customDefinition) renderHTTP(exec []byte, params map[string]any) error 
 	for name, v := range params {
 		values[name] = toolguard.ParamText(v)
 	}
-	d.Method = strings.ToUpper(strings.TrimSpace(spec.Method))
-	if d.Method == "" {
-		d.Method = "GET"
+	method := strings.ToUpper(strings.TrimSpace(spec.Method))
+	if method == "" {
+		method = "GET"
 	}
 	// The first call refuses what the executor refuses. The second shows the same
 	// request with the credentials of the templates masked; parameters stay.
 	request := toolguard.HTTPRequest{URL: spec.URL, Body: spec.Body, Headers: spec.Headers}
-	if _, err := toolguard.RenderHTTP(request, params); err != nil {
-		return err
-	}
-	request.URL, request.Body = maskCredentials(spec.URL), maskCredentials(spec.Body)
-	shown, err := toolguard.RenderHTTP(request, params)
+	sent, err := toolguard.RenderHTTP(request, params)
 	if err != nil {
 		return err
 	}
-	d.URL, d.Body = shown.URL, shown.Body
-	d.Headers = make(map[string]string, len(spec.Headers))
+	request.URL, request.Body = maskCredentials(spec.URL), maskCredentials(spec.Body)
+	masked, err := toolguard.RenderHTTP(request, params)
+	if err != nil {
+		return err
+	}
+	headers := make(map[string]string, len(spec.Headers))
 	for name, template := range spec.Headers {
-		d.Headers[name] = maskHeader(name, template, values)
+		headers[name] = maskHeader(name, template, values)
 	}
 	// The executor takes the proxy as configured, without placeholders.
-	d.Proxy = maskUserinfo(strings.TrimSpace(spec.Proxy))
-	d.UseRecordingProxy = &spec.UseRecordingProxy
+	proxy := strings.TrimSpace(spec.Proxy)
+	run.Method, run.URL, run.Body, run.Headers, run.Proxy = method, sent.URL, sent.Body, sent.Headers, proxy
+	shown.Method, shown.URL, shown.Body, shown.Headers, shown.Proxy = method, masked.URL, masked.Body, headers, maskUserinfo(proxy)
+	run.UseRecordingProxy, shown.UseRecordingProxy = &spec.UseRecordingProxy, &spec.UseRecordingProxy
 	return nil
 }
 
@@ -146,21 +148,21 @@ func maskUserinfo(address string) string {
 	return address[:start] + "***" + address[at:]
 }
 
-// ReviewArguments returns what rules, the judge and the approver see for a call.
-// For a custom tool that is the definition together with the parameters it will
-// run with; every other call is returned unchanged. Execution
-// is not affected. An error means the call cannot be reviewed; a
+// ReviewArguments returns a call as rules read it, exactly as it will run, and
+// as the judge and the approver see it, with credentials masked. For a custom
+// tool both hold the definition together with the parameters it will run with.
+// Execution is not affected. An error means the call cannot be reviewed; a
 // *toolguard.RefusedError also means it would be refused at execution.
-func (i *Interceptor) ReviewArguments(name string, input []byte) ([]byte, error) {
+func (i *Interceptor) ReviewArguments(name string, input []byte) (match, shown []byte, err error) {
 	if strings.HasPrefix(name, "mcp__") || !customToolKey.MatchString(name) {
-		return input, nil
+		return input, input, nil
 	}
 	t, err := i.db.GetTool(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if t == nil || t.System || (t.Kind != "command" && t.Kind != "script" && t.Kind != "http") {
-		return input, nil
+		return input, maskDefinitionCall(name, input), nil
 	}
 	// Only these fields are taken as written: request settings hold credentials
 	// and reach the review through renderHTTP alone.
@@ -169,25 +171,32 @@ func (i *Interceptor) ReviewArguments(name string, input []byte) ([]byte, error)
 		Code    string `json:"code"`
 	}
 	if err := json.Unmarshal(t.Exec, &spec); err != nil {
-		return nil, fmt.Errorf("exec spec of %s: %w", name, err)
+		return nil, nil, fmt.Errorf("exec spec of %s: %w", name, err)
 	}
 	params, err := effectiveParams(t.Schema, input)
 	if err != nil {
-		return nil, fmt.Errorf("arguments of %s: %w", name, err)
+		return nil, nil, fmt.Errorf("arguments of %s: %w", name, err)
 	}
-	def := customDefinition{Kind: t.Kind, Command: spec.Command, Code: maskCode(spec.Code)}
+	run := customDefinition{Kind: t.Kind, Command: spec.Command, Code: spec.Code}
+	masked := run
+	masked.Command, masked.Code = maskCode(spec.Command), maskCode(spec.Code)
 	if t.Kind == "command" {
 		// The same call the executor makes, so both render or both refuse.
-		if def.Rendered, err = toolguard.RenderCommand(def.Command, params); err != nil {
-			return nil, err
+		if run.Rendered, err = toolguard.RenderCommand(spec.Command, params); err != nil {
+			return nil, nil, err
 		}
+		masked.Rendered = maskCode(run.Rendered)
 	}
 	if t.Kind == "http" {
-		if err := def.renderHTTP(t.Exec, params); err != nil {
-			return nil, fmt.Errorf("exec spec of %s: %w", name, err)
+		if err := renderHTTP(&run, &masked, t.Exec, params); err != nil {
+			return nil, nil, fmt.Errorf("exec spec of %s: %w", name, err)
 		}
 	}
-	return json.Marshal(map[string]any{"custom_tool": def, "params": params})
+	if match, err = json.Marshal(map[string]any{"custom_tool": run, "params": params}); err != nil {
+		return nil, nil, err
+	}
+	shown, err = json.Marshal(map[string]any{"custom_tool": masked, "params": params})
+	return match, shown, err
 }
 
 // effectiveParams mirrors the default injection of agent.DecorateTool, which

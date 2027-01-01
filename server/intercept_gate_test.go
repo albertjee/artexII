@@ -78,7 +78,7 @@ func TestInterceptReviewRendersTheExecutedCommand(t *testing.T) {
 		`{"n":12345678901,"a":"x y; z","list":{"k":"v"}}`, `{"a":null}`,
 	} {
 		want, wantErr := executedCommand(t, template, schema, input)
-		reviewed, err := ic.ReviewArguments(key, []byte(input))
+		_, reviewed, err := ic.ReviewArguments(key, []byte(input))
 		if wantErr != nil {
 			// What the executor refuses, the gate refuses for the same reason.
 			if err == nil || err.Error() != wantErr.Error() {
@@ -124,7 +124,7 @@ func TestInterceptReviewShowsTheSentHTTPRequest(t *testing.T) {
 
 	params := map[string]any{"p": `a b"&x=1`, "h": "ok"}
 	input, _ := json.Marshal(params)
-	reviewed, err := ic.ReviewArguments(key, input)
+	_, reviewed, err := ic.ReviewArguments(key, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestInterceptReviewShowsTheSentHTTPRequest(t *testing.T) {
 	}
 
 	// What the executor refuses, the gate refuses for the same reason.
-	_, err = ic.ReviewArguments(key, []byte(`{"p":"a","h":"x\r\ny"}`))
+	_, _, err = ic.ReviewArguments(key, []byte(`{"p":"a","h":"x\r\ny"}`))
 	var refused *toolguard.RefusedError
 	res, runErr := (&Server{}).runHTTPTool(t.Context(), exec, map[string]any{"p": "a", "h": "x\r\ny"}, nil)
 	if runErr != nil || !errors.As(err, &refused) || !strings.Contains(res.Flatten(), refused.Error()) {

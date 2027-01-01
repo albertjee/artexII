@@ -26,6 +26,7 @@ var (
 	curlPassword    = regexp.MustCompile("(?:^|\\s)(?:-u|--user)(?:=|[ \t]+)[\"']?[^\\s\"':{}]+:([^\\s\"'{}()<>|;&`]+)")
 	// Text between the placeholders of a user name and password.
 	userinfoText = regexp.MustCompile(`\{\w+\}|[^{}:]+`)
+	longHex      = regexp.MustCompile(`^[0-9a-fA-F]{32,}$`)
 
 	// A value given to a name that says it is secret: after a flag, quoted,
 	// joined with "=" as in a query or form, or in a header.
@@ -64,13 +65,42 @@ func hideValue(v string) string {
 	return "***"
 }
 
-// hideCodeValue is for code, where a value may also be what the call runs or
-// removes: only one that looks like a password is masked.
-func hideCodeValue(v string) string {
-	if !strings.ContainsAny(v, "0123456789") || strings.ContainsAny(v, ",:&$*?%") {
-		return v
+// looksRandom reports that a value can hardly be a name or a command: long
+// hexadecimal, or a long mix of lower case, upper case and digits that keeps
+// changing between them.
+func looksRandom(v string) bool {
+	if longHex.MatchString(v) {
+		return true
 	}
-	return hideValue(v)
+	if len(v) < 16 || strings.ContainsAny(v, `./\,:&$*?%`) {
+		return false
+	}
+	runs, kinds, last := 0, 0, 0
+	for _, r := range v {
+		kind := 8
+		switch {
+		case r >= 'a' && r <= 'z':
+			kind = 1
+		case r >= 'A' && r <= 'Z':
+			kind = 2
+		case r >= '0' && r <= '9':
+			kind = 4
+		}
+		if kind != last {
+			runs++
+		}
+		kinds, last = kinds|kind, kind
+	}
+	return kinds&7 == 7 && 2*runs >= len(v)
+}
+
+// hideCodeValue is for code, where a value may also be what the call runs or
+// removes: when in doubt it is shown.
+func hideCodeValue(v string) string {
+	if looksRandom(v) {
+		return "***"
+	}
+	return v
 }
 
 func hideUserinfo(userinfo string) string {
@@ -99,7 +129,7 @@ func maskCode(s string) string { return maskWith(s, hideCodeValue) }
 func maskWith(s string, hide func(string) string) string {
 	s = privateKeyBlock.ReplaceAllString(s, "***")
 	s = KnownToken.ReplaceAllString(s, "***")
-	s = maskGroup(s, authToken, hideAll)
+	s = maskGroup(s, authToken, hide)
 	s = maskGroup(s, urlUserinfo, hideUserinfo)
 	s = maskGroup(s, curlPassword, hide)
 	for _, re := range namedSecrets {

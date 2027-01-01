@@ -17,6 +17,7 @@ import (
 type word struct {
 	text, sep string
 	param     string   // the first parameter that is part of the word
+	lead      bool     // the word begins with a parameter
 	vars      []string // shell variables it expands
 }
 
@@ -99,6 +100,7 @@ next:
 		for _, name := range names {
 			if strings.HasPrefix(rest, "{"+name+"}") {
 				flush()
+				s.cur.lead = s.cur.lead || s.cur.text == ""
 				s.add(ParamText(params[name]), false)
 				if s.cur.param == "" {
 					s.cur.param = name
@@ -169,42 +171,52 @@ next:
 // interpreter is how one language takes code on its command line.
 type interpreter struct {
 	name     *regexp.Regexp
-	code     *regexp.Regexp // the option; group 1 is code attached to it
+	code     *regexp.Regexp // the option that holds code; group 1 is attached to it
+	loads    *regexp.Regexp // the option that names code to load; group 1 likewise
+	module   *regexp.Regexp // the option that runs a module; group 1 likewise
 	takesArg []string       // options followed by a value of their own
-	script   *regexp.Regexp // options after which the rest are not options
+	switches *regexp.Regexp // options that take nothing
 	more     bool           // options are still read after the code
 }
 
 var interpreters = []interpreter{
 	{
 		name:     regexp.MustCompile(`^(?:pythonw?[0-9.]*|pyw?)$`),
-		code:     regexp.MustCompile(`(?s)^-[bBdEhiIOPqRsSuvVx]*c(.*)$`),
+		code:     regexp.MustCompile(`(?s)^-[^-WXmc]*c(.*)$`),
+		module:   regexp.MustCompile(`(?s)^-[bBdEiIOPqRsSuvx]*m(.*)$`),
 		takesArg: []string{"-W", "-X", "--check-hash-based-pycs"},
-		script:   regexp.MustCompile(`^-[bBdEiIOPqRsSuvx]*m`),
+		switches: regexp.MustCompile(`^-[bBdEhiIOPqRsSuvVx]+$|^-[23](\.[0-9]+)?(-32|-64)?$`),
 	},
 	{
 		name:     regexp.MustCompile(`^node(?:js)?$`),
 		code:     regexp.MustCompile(`(?s)^(?:-e|-p|-pe|--eval|--print)(=.*)?$`),
-		takesArg: []string{"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file"},
+		loads:    regexp.MustCompile(`(?s)^(?:-r|--require|--import|--loader|--experimental-loader)(=.*)?$`),
+		takesArg: []string{"-C", "--conditions", "--env-file"},
+		switches: regexp.MustCompile(`^--(?:no-|trace-|enable-)[\w-]+$|^-[ci]$`),
 		more:     true,
 	},
 	{
 		name:     regexp.MustCompile(`^perl[0-9.]*$`),
-		code:     regexp.MustCompile(`(?s)^-[acnpstTuUwWXlf0-9]*[eE](.*)$`),
-		takesArg: []string{"-I", "-M", "-m"},
+		code:     regexp.MustCompile(`(?s)^-[^-MmIieE]*[eE](.*)$`),
+		loads:    regexp.MustCompile(`(?s)^-[wWtTcnpls0-9]*[Mm](.*)$`),
+		takesArg: []string{"-I"},
+		switches: regexp.MustCompile(`^-[wWtTcnplsaUufX]+$|^-0[0-7]*$`),
 		more:     true,
 	},
 	{
 		name:     regexp.MustCompile(`^ruby[0-9.]*w?$`),
-		code:     regexp.MustCompile(`(?s)^-[adhlnpswvWy0-9]*e(.*)$`),
-		takesArg: []string{"-I", "-r", "-C", "-E", "--encoding"},
+		code:     regexp.MustCompile(`(?s)^-[^-IrCEe]*e(.*)$`),
+		loads:    regexp.MustCompile(`(?s)^-[wWdvnplacsy]*r(.*)$`),
+		takesArg: []string{"-I", "-C", "-E", "--encoding"},
+		switches: regexp.MustCompile(`^-[wWdvnplacsy]+$`),
 		more:     true,
 	},
 	{
 		name:     regexp.MustCompile(`^php[0-9.]*$`),
-		code:     regexp.MustCompile(`(?s)^(?:-r|-B|-R|-E|--run|--process-begin|--process-code|--process-end)(.*)$`),
+		code:     regexp.MustCompile(`(?s)^(?:-[^-dcfztrRBE]*[rRBE]|--run|--process-begin|--process-code|--process-end)(.*)$`),
+		module:   regexp.MustCompile(`(?s)^-f(.*)$`),
 		takesArg: []string{"-d", "-c", "-z", "-t", "-S"},
-		script:   regexp.MustCompile(`^-f`),
+		switches: regexp.MustCompile(`^-[naqleh]+$`),
 		more:     true,
 	},
 }
@@ -212,14 +224,23 @@ var interpreters = []interpreter{
 var (
 	assignment = regexp.MustCompile(`(?s)^\$?(?:env:)?([A-Za-z_]\w*)(\+?=.*)?$`)
 	redirect   = regexp.MustCompile(`(?s)^[0-9]?(?:>>?|<)(.*)$`)
+	splatted   = regexp.MustCompile(`^@([A-Za-z_]\w*)$`)
+	// A word with one of these names is the script, whatever option precedes it.
+	scriptFile = regexp.MustCompile(`(?i)\.(?:pyw?|[cm]?js|ts|pl|pm|rb|php|phar)$`)
+	// A word that may stand between a command and the program it runs.
+	beforeProgram = regexp.MustCompile(`(?s)^(?:-.*|[A-Za-z_]\w*=.*|[0-9]+(?:\.[0-9]+)?[smhd]?)$`)
 	// Words that run the command after them.
-	wrappers = []string{"sudo", "env", "nohup", "nice", "time", "timeout", "command", "exec"}
+	launchers = []string{"sudo", "doas", "env", "nohup", "nice", "time", "timeout", "command", "exec", "xargs",
+		"setsid", "stdbuf", "run", "then", "do", "else", "!", "start-process", "saps", "start"}
+	// Commands whose later words are again a command line.
+	remoteShells = []string{"ssh", "plink", "wsl", "cmd"}
 )
 
 // codeReader looks for code that a parameter is part of. It returns the
 // parameter and the program that runs it, or two empty strings.
 type codeReader struct {
 	words   []word
+	params  map[string]any
 	tainted map[string]string // variable name -> the parameter it holds
 }
 
@@ -322,14 +343,68 @@ func (c *codeReader) expressionArgument(i int) string {
 	return p
 }
 
-// atCommand reports that words[i] is the program its command runs.
+// atCommand reports that words[i] is where a program goes: first in its
+// command, or after words that run what follows them.
 func (c *codeReader) atCommand(i int) bool {
-	return i == 0 || c.words[i-1].sep != "" || slices.Contains(wrappers, programName(c.words[i-1].text))
+	for j := i - 1; j >= 0 && c.words[j].sep == ""; j-- {
+		text := c.words[j].text
+		switch {
+		case slices.Contains(launchers, programName(text)), strings.HasSuffix(text, "="),
+			text == "--", text == "-exec", text == "-execdir":
+			return true
+		case beforeProgram.MatchString(text):
+		case j > 0 && strings.HasPrefix(c.words[j-1].text, "-"): // an option's value
+		default:
+			for j > 0 && c.words[j-1].sep == "" {
+				j--
+			}
+			return slices.Contains(remoteShells, programName(c.words[j].text))
+		}
+	}
+	return true
+}
+
+// asOption returns the parameter that makes words[i] an option: one that begins
+// the word with "-", or a variable that may add words of its own.
+func (c *codeReader) asOption(i int) string {
+	w := c.words[i]
+	if m := splatted.FindStringSubmatch(w.text); m != nil {
+		return c.tainted[strings.ToLower(m[1])]
+	}
+	if w.lead && strings.HasPrefix(w.text, "-") {
+		return w.param
+	}
+	if strings.HasPrefix(w.text, "$") {
+		if p := c.holds(i); p != "" && strings.HasPrefix(ParamText(c.params[p]), "-") {
+			return p
+		}
+	}
+	return ""
+}
+
+// rest returns the first parameter in the command from words[i] on.
+func (c *codeReader) rest(i int) string {
+	for ; i < len(c.words) && c.words[i].sep != ";" && c.words[i].sep != "|"; i++ {
+		if p := c.holds(i); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// optionValue returns the parameter in the value of the option at i, attached
+// to it or in the words after it, and the index after that value.
+func (c *codeReader) optionValue(i int, attached string) (string, int) {
+	if attached != "" {
+		return c.holds(i), i + 1
+	}
+	return c.expression(i + 1)
 }
 
 // options reads an interpreter's options up to its script, as it would.
 func (c *codeReader) options(i int, in interpreter) string {
 	fromStdin := true
+	unsure := false // the last option may take the next word as its value
 	for j := i + 1; j < len(c.words); j++ {
 		w := c.words[j]
 		if w.sep != "" {
@@ -346,31 +421,66 @@ func (c *codeReader) options(i int, in interpreter) string {
 			}
 			continue
 		}
-		if m := in.code.FindStringSubmatch(w.text); m != nil {
-			p, after := c.holds(j), j+1
-			if m[1] == "" {
-				p, after = c.expression(j + 1)
-			}
-			if p != "" || !in.more {
+		if p := c.asOption(j); p != "" {
+			return p
+		}
+		if m, loads := codeOption(in, w.text); m != nil {
+			p, after := c.optionValue(j, m[1])
+			if p != "" || !loads && !in.more {
 				return p
 			}
-			fromStdin, j = false, after-1
+			fromStdin, unsure, j = fromStdin && loads, false, after-1
 			continue
 		}
+		if in.module != nil {
+			if m := in.module.FindStringSubmatch(w.text); m != nil {
+				return c.moduleCode(j, m[1])
+			}
+		}
 		switch {
-		case w.text == "-":
 		case slices.Contains(in.takesArg, w.text):
-			j++
+			unsure, j = false, j+1
 			continue
-		case strings.HasPrefix(w.text, "-") && w.text != "--" && (in.script == nil || !in.script.MatchString(w.text)):
+		case w.text == "--":
+			fromStdin = j+1 >= len(c.words)
+		case w.text != "-" && strings.HasPrefix(w.text, "-"):
+			// A short option with text attached, or "--name=value", is complete.
+			unsure = !in.switches.MatchString(w.text) &&
+				(len(w.text) == 2 || strings.HasPrefix(w.text, "--") && !strings.Contains(w.text, "="))
 			continue
-		default:
-			fromStdin = w.text == "--" && j+1 >= len(c.words)
+		case w.text != "-" && unsure && !scriptFile.MatchString(w.text):
+			fromStdin, unsure = false, false
+			continue
+		case w.text != "-":
+			fromStdin = false
 		}
 		break
 	}
-	if fromStdin && c.atCommand(i) {
+	if fromStdin {
 		return c.upstream(i)
+	}
+	return ""
+}
+
+// codeOption matches an option that holds code or names code to load.
+func codeOption(in interpreter, text string) (match []string, loads bool) {
+	if m := in.code.FindStringSubmatch(text); m != nil {
+		return m, false
+	}
+	if in.loads != nil {
+		return in.loads.FindStringSubmatch(text), true
+	}
+	return nil, false
+}
+
+// moduleCode checks the module or file named at i. timeit runs its arguments.
+func (c *codeReader) moduleCode(i int, attached string) string {
+	name, after := attached, i+1
+	if name == "" && after < len(c.words) {
+		name, after = c.words[after].text, after+1
+	}
+	if name == "timeit" {
+		return c.rest(after)
 	}
 	return ""
 }
@@ -383,10 +493,13 @@ func valueAsCode(template string, params map[string]any, windows bool) (param, p
 	if !ok {
 		return "", "", false
 	}
-	c := &codeReader{words: words, tainted: map[string]string{}}
+	c := &codeReader{words: words, params: params, tainted: map[string]string{}}
 	c.assignments()
 	for i, w := range c.words {
 		name := programName(w.text)
+		if !c.atCommand(i) {
+			continue
+		}
 		if name == "iex" || name == "invoke-expression" {
 			if p := c.expressionArgument(i); p != "" {
 				return p, name, true

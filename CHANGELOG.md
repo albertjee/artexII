@@ -32,6 +32,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **Windows approval review preserves literal PowerShell paths.** Script previews follow supported location changes and report incomplete evidence when the script or working directory cannot be determined. The existing approval policy applies to those incomplete previews.
 - Two task-file tests that used file names Windows cannot create, and `ci/go-tests-isolated.py` failing to drop databases as a non-superuser and printing the database password.
 
 

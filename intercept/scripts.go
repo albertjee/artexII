@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -58,17 +59,29 @@ func scriptReferences(command, dir string, depth int) []scriptReference {
 }
 
 func scriptReferencesBounded(command, dir string, depth int, remaining *int) []scriptReference {
+	tree, problem := parseReviewShell(command, depth, remaining)
+	if problem != "" {
+		return []scriptReference{{problem: problem}}
+	}
+	return posixScriptReferences(tree, command, dir, depth, remaining)
+}
+
+func parseReviewShell(command string, depth int, remaining *int) (*syntax.File, string) {
 	if *remaining <= 0 || len(command) > maxReviewScriptBytes {
-		return []scriptReference{{problem: "Shell inline execution content exceeds the static analysis total limit"}}
+		return nil, "Shell inline execution content exceeds the static analysis total limit"
 	}
 	*remaining--
 	if depth > 4 {
-		return []scriptReference{{problem: "nested Shell command depth exceeds the static analysis range"}}
+		return nil, "nested Shell command depth exceeds the static analysis range"
 	}
 	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "review")
 	if err != nil {
-		return []scriptReference{{problem: "cannot statically parse the current Shell command: " + err.Error()}}
+		return nil, "cannot statically parse the current Shell command: " + err.Error()
 	}
+	return tree, ""
+}
+
+func posixScriptReferences(tree *syntax.File, command, dir string, depth int, remaining *int) []scriptReference {
 	var refs []scriptReference
 	sourceInputs := map[*syntax.CallExpr]reviewSourceInput{}
 	generated := map[string]scriptReference{}
@@ -361,6 +374,22 @@ func knownScriptExtension(path string) bool {
 }
 
 func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]ReviewScript, string) {
+	if runtime.GOOS == "windows" {
+		switch tool {
+		case "Bash", "Monitor", "shell_open":
+			return captureScriptReferences(workingDir, tool, arguments, windowsScriptReferences)
+		}
+	}
+	return capturePOSIXScripts(workingDir, tool, arguments)
+}
+
+func capturePOSIXScripts(workingDir, tool string, arguments json.RawMessage) ([]ReviewScript, string) {
+	return captureScriptReferences(workingDir, tool, arguments, func(command, dir string) []scriptReference {
+		return scriptReferences(command, dir, 0)
+	})
+}
+
+func captureScriptReferences(workingDir, tool string, arguments json.RawMessage, analyze func(string, string) []scriptReference) ([]ReviewScript, string) {
 	switch tool {
 	case "Bash", "shell_open", "shell_send", "Monitor", "command", "script":
 	default:
@@ -386,7 +415,7 @@ func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]Revie
 	if strings.TrimSpace(command) == "" {
 		return nil, "not_applicable"
 	}
-	refs := scriptReferences(command, workingDir, 0)
+	refs := analyze(command, workingDir)
 	var files []ReviewScript
 	seen := map[string]bool{}
 	status := "complete"

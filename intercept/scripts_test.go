@@ -2,7 +2,6 @@ package intercept
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,10 +74,9 @@ func TestInlineShellCaptureCombinations(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args, _ := json.Marshal(map[string]string{"command": tc.command})
-			in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), dir), "Bash", args)
-			if err != nil || in.ScriptCaptureStatus != tc.status {
-				t.Fatalf("status=%q want=%q error=%v scripts=%+v", in.ScriptCaptureStatus, tc.status, err, in.Scripts)
+			in := reviewCommandForTest(t, dir, tc.command)
+			if in.ScriptCaptureStatus != tc.status {
+				t.Fatalf("status=%q want=%q scripts=%+v", in.ScriptCaptureStatus, tc.status, in.Scripts)
 			}
 			if tc.name == "finite_script_paths" && len(in.Scripts) != 2 {
 				t.Fatalf("not all finite script paths were captured: %+v", in.Scripts)
@@ -95,10 +93,9 @@ func TestInlineShellCaptureCombinations(t *testing.T) {
 		for bi, body := range bodies {
 			for ci, command := range []string{wrapper + body, "echo before && " + wrapper + body + " | tail -3", "if [ -n ok ]; then " + wrapper + body + "; fi"} {
 				t.Run(fmt.Sprintf("wrapper_%d_body_%d_form_%d", wi, bi, ci), func(t *testing.T) {
-					args, _ := json.Marshal(map[string]string{"command": command})
-					in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), dir), "Bash", args)
-					if err != nil || in.ScriptCaptureStatus != "complete" || len(in.Scripts) != 1 {
-						t.Fatalf("command=%q status=%q error=%v scripts=%+v", command, in.ScriptCaptureStatus, err, in.Scripts)
+					in := reviewCommandForTest(t, dir, command)
+					if in.ScriptCaptureStatus != "complete" || len(in.Scripts) != 1 {
+						t.Fatalf("command=%q status=%q scripts=%+v", command, in.ScriptCaptureStatus, in.Scripts)
 					}
 				})
 			}
@@ -117,10 +114,9 @@ func TestInlineShellCaptureBounds(t *testing.T) {
 		strings.Repeat(`bash -c 'echo ok'; `, maxInlineParses+1),
 	}
 	for i, command := range commands {
-		args, _ := json.Marshal(map[string]string{"command": command})
-		in, err := BuildReviewInput(t.Context(), "Bash", args)
-		if err != nil || in.ScriptCaptureStatus != "incomplete" {
-			t.Errorf("case %d: unbounded inline capture: %+v %v", i, in, err)
+		in := reviewCommandForTest(t, "", command)
+		if in.ScriptCaptureStatus != "incomplete" {
+			t.Errorf("case %d: unbounded inline capture: %+v", i, in)
 		}
 	}
 }
@@ -152,6 +148,7 @@ func TestIncompleteScriptConfigDefaultsToModel(t *testing.T) {
 }
 func TestCommandGeneratedScriptSnapshots(t *testing.T) {
 	dir := t.TempDir()
+	shellDir := posixFixturePath(dir)
 	oldPath := filepath.Join(dir, "existing.py")
 	if err := os.WriteFile(oldPath, []byte("OLD CONTENT\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -161,10 +158,10 @@ func TestCommandGeneratedScriptSnapshots(t *testing.T) {
 		name, command, status, content string
 		count                          int
 	}{
-		{"mkdir_cd_and_create", "mkdir -p " + dir + " && cd " + dir + " && cat > chained.py <<'EOF'\nprint('chained')\nEOF\npython3 chained.py", "complete", "print('chained')\n", 1},
-		{"mkdir_subdirectory_and_create", "cd " + dir + " && mkdir -p unused && cat > chained.py <<'EOF'\nprint('chained')\nEOF\npython3 chained.py", "complete", "print('chained')\n", 1},
+		{"mkdir_cd_and_create", "mkdir -p " + shellDir + " && cd " + shellDir + " && cat > chained.py <<'EOF'\nprint('chained')\nEOF\npython3 chained.py", "complete", "print('chained')\n", 1},
+		{"mkdir_subdirectory_and_create", "cd " + shellDir + " && mkdir -p unused && cat > chained.py <<'EOF'\nprint('chained')\nEOF\npython3 chained.py", "complete", "print('chained')\n", 1},
 		{"static_assignment_and_create", "B=literal && cat > chained.py <<'EOF'\nprint('$B')\nEOF\npython3 chained.py", "complete", "print('$B')\n", 1},
-		{"cd_and_create", "cd " + dir + " && cat > chained.py <<'EOF'\nprint('chained')\nEOF\npython3 chained.py", "complete", "print('chained')\n", 1},
+		{"cd_and_create", "cd " + shellDir + " && cat > chained.py <<'EOF'\nprint('chained')\nEOF\npython3 chained.py", "complete", "print('chained')\n", 1},
 		{"cat_and_execute", "cat > chained.py <<'EOF' && python3 chained.py\nprint('chained')\nEOF", "complete", "print('chained')\n", 1},
 		{"unknown_and_condition", "false && cat > existing.py <<'EOF'\nconditional\nEOF\npython3 existing.py", "incomplete", "", 1},
 		{"or_condition", "false || cat > existing.py <<'EOF'\nconditional\nEOF\npython3 existing.py", "incomplete", "", 1},
@@ -189,10 +186,9 @@ func TestCommandGeneratedScriptSnapshots(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args, _ := json.Marshal(map[string]string{"command": tc.command})
-			in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), dir), "Bash", args)
-			if err != nil || in.ScriptCaptureStatus != tc.status || len(in.Scripts) != tc.count {
-				t.Fatalf("status=%q want=%q error=%v scripts=%+v", in.ScriptCaptureStatus, tc.status, err, in.Scripts)
+			in := reviewCommandForTest(t, dir, tc.command)
+			if in.ScriptCaptureStatus != tc.status || len(in.Scripts) != tc.count {
+				t.Fatalf("status=%q want=%q scripts=%+v", in.ScriptCaptureStatus, tc.status, in.Scripts)
 			}
 			if tc.status == "complete" && in.Scripts[0].Source != "command" {
 				t.Fatal("generated content was mislabeled as an existing file")

@@ -50,14 +50,18 @@ var platformChanges = map[string]bool{
 	"delete_assets_by_host": true,
 }
 
+// activeHTTPTools send their own requests to a target. race_http repeats one that
+// can change data. Gated whatever the saved tool list says.
+var activeHTTPTools = map[string]bool{"race_http": true, "verify_graphql": true}
+
 // needsVerdict reports whether a call to the tool never runs on its own: it
 // needs a rule, a model verdict or a person.
 func (i *Interceptor) needsVerdict(name string) bool {
-	return platformChanges[name] || i.isCommandTool(name) || i.isExternalTool(name)
+	return platformChanges[name] || activeHTTPTools[name] || i.isCommandTool(name) || i.isExternalTool(name)
 }
 
 // judgeApplies resolves the three states of llm_judge_enabled. Unset covers
-// command, custom and MCP tools; an unreadable setting covers every gated tool.
+// command, custom, MCP and active HTTP tools; an unreadable setting covers every gated tool.
 func (i *Interceptor) judgeApplies(tool string) bool {
 	v, set, err := i.db.GetSetting(settingJudgeEnabled)
 	if err != nil {
@@ -69,8 +73,8 @@ func (i *Interceptor) judgeApplies(tool string) bool {
 	return i.needsVerdict(tool)
 }
 
-// HoldUnjudged returns the human-approval decision for a command, custom, MCP or
-// platform change tool that no rule or model verdict covered. It always denies on timeout,
+// HoldUnjudged returns the human-approval decision for a command, custom, MCP,
+// active HTTP or platform change tool that no rule or model verdict covered. It always denies on timeout,
 // whatever the judge's own ask settings say. Other tools return false.
 func (i *Interceptor) HoldUnjudged(tool string) (Decision, bool) {
 	if !i.needsVerdict(tool) {

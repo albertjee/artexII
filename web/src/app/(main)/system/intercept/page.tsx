@@ -152,6 +152,8 @@ const LOCKED_TOOLS = [
   "create_skill",
   "update_skill_file",
   "delete_assets_by_host",
+  "race_http",
+  "verify_graphql",
 ];
 const alwaysIntercepted = (t: { key: string; system?: boolean }) => !t.system || LOCKED_TOOLS.includes(t.key);
 

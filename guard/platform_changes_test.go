@@ -7,8 +7,8 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
-// Registering a server or tool outlives the session, so only a person approves
-// it: not the judge, not a saved tool list, not an "allow on timeout" setting.
+// Changes to servers, tools, skills and the shared asset library outlive the
+// session, so only a person approves them: not the judge, not a saved tool list, not an "allow on timeout" setting.
 func TestPlatformChangesNeedAPerson(t *testing.T) {
 	d := gateDB(t)
 	settings := map[string]string{"llm_judge_enabled": "true", "intercept_enabled_tools": `[]`,
@@ -24,7 +24,8 @@ func TestPlatformChangesNeedAPerson(t *testing.T) {
 		return g, ic
 	}
 	g, ic := gate()
-	for _, tool := range []string{"create_mcp", "update_mcp", "create_custom_tool", "update_custom_tool"} {
+	for _, tool := range []string{"create_mcp", "update_mcp", "create_custom_tool", "update_custom_tool",
+		"create_skill", "update_skill_file", "delete_assets_by_host"} {
 		if held, blocked := gateCall(t, d, g, ic, tool, input, noAnswer); !held || !blocked {
 			t.Errorf("%s: held=%v blocked=%v, want both true", tool, held, blocked)
 		}

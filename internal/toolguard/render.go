@@ -199,7 +199,7 @@ func renderCommand(template string, params map[string]any, windows bool, lookPat
 		}
 		for i, name := range filled {
 			if !reader.plain(values[i]) {
-				return "", refusef("parameter %q is read a second time by %s, so it may only hold letters, digits and . _ - / : @ + (no spaces)", name, reader.name)
+				return "", refusef("parameter %q is read a second time by %s, so it may only hold letters, digits and . _ - / : @ + (no spaces): for other values use a script tool", name, reader.name)
 			}
 		}
 	}

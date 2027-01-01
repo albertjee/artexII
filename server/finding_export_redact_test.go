@@ -100,6 +100,7 @@ func zipEntries(t *testing.T, raw []byte) map[string][]byte {
 
 // Forms that must each be caught with no other occurrence of the secret.
 var secretProbes = []struct{ name, in, secret, keep string }{
+	{"custom auth header", "X-Custom-Auth: probeCustomAuth26\nKEEP", "probeCustomAuth26", "KEEP"},
 	{"curl -b", `curl -b "laravel_session=probeCurlB11" http://KEEP/`, "probeCurlB11", "http://KEEP/"},
 	{"curl --cookie", `curl --cookie 'connect.sid=probeCookieOpt12' http://KEEP/`, "probeCookieOpt12", "http://KEEP/"},
 	{"mid-sentence authorization", "KEEP we sent Authorization: ApiKey probeApiKeyScheme13 to it", "probeApiKeyScheme13", "to it"},

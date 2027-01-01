@@ -138,7 +138,15 @@ function groupTools(dbTools: Tool[], ui: UITranslate) {
 // ---- form state ----
 
 // Custom tools and platform changes are intercepted whatever the saved list says.
-const PLATFORM_CHANGES = ["create_mcp", "update_mcp", "create_custom_tool", "update_custom_tool"];
+const PLATFORM_CHANGES = [
+  "create_mcp",
+  "update_mcp",
+  "create_custom_tool",
+  "update_custom_tool",
+  "create_skill",
+  "update_skill_file",
+  "delete_assets_by_host",
+];
 const alwaysIntercepted = (t: { key: string; system?: boolean }) => !t.system || PLATFORM_CHANGES.includes(t.key);
 
 type RuleForm = {

@@ -40,11 +40,14 @@ func (i *Interceptor) isExternalTool(name string) bool {
 	return strings.HasPrefix(name, "mcp__") || i.customKind(name) != ""
 }
 
-// platformChanges register servers and tools that outlive the session (an enabled
-// MCP server is launched at the next start), so a rule or a person decides them.
+// platformChanges outlive the session: servers and tools (an enabled MCP server is
+// launched at the next start), skills other agents load, and hard deletes from the
+// shared asset library. A rule or a person decides them.
 var platformChanges = map[string]bool{
 	"create_mcp": true, "update_mcp": true,
 	"create_custom_tool": true, "update_custom_tool": true,
+	"create_skill": true, "update_skill_file": true,
+	"delete_assets_by_host": true,
 }
 
 // needsVerdict reports whether a call to the tool never runs on its own: it

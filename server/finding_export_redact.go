@@ -181,6 +181,10 @@ func sensitiveName(name string) bool {
 	if decoded, err := url.QueryUnescape(name); err == nil {
 		name = decoded
 	}
+	// Custom auth headers such as X-Custom-Auth. Any "auth" suffix would take oauth too.
+	if lower := strings.ToLower(name); strings.HasPrefix(lower, "x-") && strings.HasSuffix(lower, "-auth") {
+		return true
+	}
 	name = strings.Map(func(c rune) rune {
 		if c == '-' || c == '_' || c == '.' || c == ' ' {
 			return -1

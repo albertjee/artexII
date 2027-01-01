@@ -1,4 +1,4 @@
-Rev 1.18 | 2027-01-01
+Rev 1.19 | 2027-01-01
 
 # Changelog
 
@@ -20,6 +20,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Security
 
 - **`race_http` and `verify_graphql` need a verdict.** They send requests to a target, so a rule, the model judge or a person decides each call, whatever the saved tool list says. An `allow` rule on the tool name exempts one.
+- **PoC bundles are redacted by default,** like the other finding exports, including the curl commands in `reproduce.sh`. The bundle says so in `redacted`, and its hashes describe the redacted content. The console downloads the redacted bundle; the original needs `redact=false`.
 - **Tools no longer inherit ARTEX's whole environment.** Shells, command and script tools and stdio MCP servers get an allowlisted set of variables. Other variables, such as `JAVA_HOME` or `GITHUB_TOKEN`, are dropped and their names are logged at startup. To pass one to tools, put it in a `.env` file next to `config.json` and restart. The `Monitor` tool does not receive the `.env` variables. Docker deployments do not mount a `.env` file, so custom variables set in `.env.safe` no longer reach tools there. From `.env`, ARTEX refuses to pass its database password and connection string and model API keys, including percent-encoded copies. It also refuses temp names and names that change how commands or modules are found or what runs before them, such as `PATH`, `PATHEXT`, `ComSpec`, `SystemRoot`, `windir`, `APPDATA`, `USERPROFILE`, `HOME`, `PSModulePath`, `PYTHONPATH`, `NODE_OPTIONS`, `BASH_ENV` and `LD_PRELOAD`.
 - **`ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` are no longer passed to tools when they contain a user name, password or query string.** The name is logged at startup. ARTEX itself still uses the value for a model profile that has no endpoint.
 - **On Windows, everything a tool starts ends when ARTEX exits or is killed,** including stdio MCP servers behind a `.cmd` shim.

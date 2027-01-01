@@ -960,7 +960,7 @@ export const api = {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `finding-${findingId}-poc-bundle.${format}`;
+    a.download = `finding-${findingId}-poc-bundle-redacted.${format}`;
     document.body.appendChild(a);
     a.click();
     a.remove();

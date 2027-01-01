@@ -51,7 +51,10 @@ func TestBuildPoCBundleAndZIP(t *testing.T) {
 		Request:   "POST /api/login HTTP/1.1\nHost: app.example.test\nContent-Type: application/json\n\n{\"user\":\"admin' OR 1=1--\"}",
 		Response:  "HTTP 500\n\nerror: PostgreSQL 16.1 syntax error",
 	}}
-	bundle := buildPoCBundle(f, ex)
+	bundle, err := buildPoCBundle(f, ex, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if bundle.VerificationStatus != "verified" {
 		t.Fatalf("expected verified bundle, got %q (%s)", bundle.VerificationStatus, bundle.VerificationNote)
 	}

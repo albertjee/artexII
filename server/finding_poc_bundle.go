@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ type PoCBundleExchange struct {
 type PoCBundle struct {
 	SchemaVersion      string              `json:"schema_version"`
 	GeneratedAt        string              `json:"generated_at"`
+	Redacted           bool                `json:"redacted"`
 	FindingID          int64               `json:"finding_id"`
 	Name               string              `json:"name"`
 	VulnClass          string              `json:"vulnclass"`
@@ -163,18 +165,26 @@ func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func buildPoCBundle(f *db.DBFinding, exchanges []PoCBundleExchange) PoCBundle {
+// buildPoCBundle removes credentials with red, or keeps the originals when red is
+// nil. The proof is judged on the original text; the hashes and curl commands
+// describe what the bundle holds.
+func buildPoCBundle(f *db.DBFinding, exchanges []PoCBundleExchange, red *exportRedactor) (PoCBundle, error) {
 	bodies := make([]string, 0, len(exchanges))
-	for i := range exchanges {
-		combined := exchanges[i].Request + "\n\n" + exchanges[i].Response
-		sum := sha256.Sum256([]byte(combined))
-		exchanges[i].SHA256 = hex.EncodeToString(sum[:])
-		if exchanges[i].CurlCommand == "" {
-			exchanges[i].CurlCommand = buildCurlFromRawHTTP(exchanges[i].Method, exchanges[i].URL, exchanges[i].Request)
-		}
-		bodies = append(bodies, combined)
+	for _, ex := range exchanges {
+		bodies = append(bodies, ex.Request+"\n\n"+ex.Response)
 	}
 	vStatus, vNote := EvaluateFindingVerification(f.Evidence, bodies)
+	if red != nil {
+		var err error
+		if f, exchanges, err = red.pocBundle(f, exchanges); err != nil {
+			return PoCBundle{}, err
+		}
+	}
+	for i := range exchanges {
+		sum := sha256.Sum256([]byte(exchanges[i].Request + "\n\n" + exchanges[i].Response))
+		exchanges[i].SHA256 = hex.EncodeToString(sum[:])
+		exchanges[i].CurlCommand = buildCurlFromRawHTTP(exchanges[i].Method, exchanges[i].URL, exchanges[i].Request)
+	}
 	if f.VerificationStatus == "verified" && vStatus != "verified" {
 		// Preserve explicit retest-upgraded verification.
 		vStatus = "verified"
@@ -183,6 +193,7 @@ func buildPoCBundle(f *db.DBFinding, exchanges []PoCBundleExchange) PoCBundle {
 	bundle := PoCBundle{
 		SchemaVersion:      "artex-poc-bundle-v1",
 		GeneratedAt:        time.Now().UTC().Format(time.RFC3339),
+		Redacted:           red != nil,
 		FindingID:          f.ID,
 		Name:               f.Name,
 		VulnClass:          f.VulnClass,
@@ -208,12 +219,64 @@ func buildPoCBundle(f *db.DBFinding, exchanges []PoCBundleExchange) PoCBundle {
 		fmt.Fprintf(h, "%s:%s\n", ex.TrafficID, ex.SHA256)
 	}
 	bundle.ManifestSHA256 = hex.EncodeToString(h.Sum(nil))
-	return bundle
+	return bundle, nil
+}
+
+// headEnd is the blank line between an HTTP message's head and its body.
+var headEnd = regexp.MustCompile(`\r?\n\r?\n`)
+
+func splitHTTPMessage(message string) (head, body string) {
+	if at := headEnd.FindStringIndex(message); at != nil {
+		return message[:at[0]], message[at[1]:]
+	}
+	return message, ""
+}
+
+// pocBundle returns redacted copies of a finding and its exchanges. Everything is
+// scanned first, so that a value found in one place is removed from all of them.
+func (r *exportRedactor) pocBundle(f *db.DBFinding, exchanges []PoCBundleExchange) (*db.DBFinding, []PoCBundleExchange, error) {
+	if err := r.scanFindings([]*db.DBFinding{f}); err != nil {
+		return nil, nil, err
+	}
+	message := func(raw string) (head, body, omitted string) {
+		head, body = splitHTTPMessage(raw)
+		data, omitted := redactableBody([]byte(body), contentEncoding(head))
+		return head, string(data), omitted
+	}
+	for _, ex := range exchanges {
+		r.scan(ex.URL)
+		for _, raw := range []string{ex.Request, ex.Response} {
+			head, body, _ := message(raw)
+			r.scan(head)
+			r.jsonBody(body)
+			r.formBody(body)
+			r.scan(body)
+		}
+	}
+	out := slices.Clone(exchanges)
+	for i := range out {
+		if err := r.ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		out[i].URL, out[i].Method, out[i].TrafficID = r.text(out[i].URL), r.text(out[i].Method), r.text(out[i].TrafficID)
+		for _, side := range []*string{&out[i].Request, &out[i].Response} {
+			head, body, omitted := message(*side)
+			if omitted != "" {
+				body = string(omittedBody(omitted))
+			} else {
+				body = r.body(body)
+			}
+			// The captured length and encoding no longer describe the body.
+			*side = strings.TrimRight(withoutBodyHeaders(r.text(head)), "\r\n") + "\n\n" + body
+		}
+	}
+	return r.findings([]*db.DBFinding{f})[0], out, nil
 }
 
 // GET /api/exploration/findings/{id}/poc-bundle — exports a proof-carrying PoC
 // bundle as JSON (default) or a ZIP archive (?format=zip) containing
-// bundle.json, exchanges/*.http, reproduce.sh, and MANIFEST.sha256.
+// bundle.json, exchanges/*.http, reproduce.sh, and MANIFEST.sha256. Credentials
+// are removed unless ?redact=false.
 func (s *Server) findingPoCBundle(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -260,7 +323,20 @@ func (s *Server) findingPoCBundle(w http.ResponseWriter, r *http.Request) {
 		exchanges = append(exchanges, ex)
 	}
 
-	bundle := buildPoCBundle(f, exchanges)
+	var red *exportRedactor
+	kind := "raw"
+	if r.URL.Query().Get("redact") != "false" {
+		red, kind = newExportRedactor(r.Context(), s.evidenceStore()), "redacted"
+		// The stored bodies are complete; the exchange text may be cut short.
+		withEvidence := *f
+		withEvidence.TrafficBindings = ft.Bindings
+		f = &withEvidence
+	}
+	bundle, err := buildPoCBundle(f, exchanges, red)
+	if err != nil {
+		evidenceError(w, err)
+		return
+	}
 	// Persist freshly evaluated verification status when it improves clarity.
 	if bundle.VerificationStatus != "" && bundle.VerificationStatus != f.VerificationStatus {
 		_, _ = pg.SetFindingVerificationStatus(id, bundle.VerificationStatus)
@@ -272,7 +348,7 @@ func (s *Server) findingPoCBundle(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		setFileDisposition(w, "attachment", fmt.Sprintf("finding-%d-poc-bundle.zip", id))
+		setFileDisposition(w, "attachment", fmt.Sprintf("finding-%d-poc-bundle-%s.zip", id, kind))
 		w.Header().Set("Content-Type", "application/zip")
 		w.WriteHeader(200)
 		_, _ = w.Write(data)
@@ -309,6 +385,9 @@ func renderPoCBundleZIP(bundle PoCBundle) ([]byte, error) {
 
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n# Auto-generated reproduction script for FailSafe ARTEX finding #" + fmt.Sprint(bundle.FindingID) + "\nset -eu\n\n")
+	if bundle.Redacted {
+		script.WriteString("# Credentials were replaced with [REDACTED]. Put your own in before running this.\n\n")
+	}
 	for i, ex := range bundle.Exchanges {
 		httpBlob := fmt.Sprintf("=== REQUEST (%s %s) ===\n%s\n\n=== RESPONSE (HTTP %d) ===\n%s\n",
 			ex.Method, ex.URL, ex.Request, ex.Status, ex.Response)

@@ -70,6 +70,10 @@ func WithReviewWorkingDirectory(ctx context.Context, workingDir string) context.
 }
 
 func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessage) (ReviewInput, error) {
+	return buildReviewInput(ctx, tool, arguments, captureScripts)
+}
+
+func buildReviewInput(ctx context.Context, tool string, arguments json.RawMessage, capture func(string, string, json.RawMessage) ([]ReviewScript, string)) (ReviewInput, error) {
 	if !json.Valid(arguments) {
 		return ReviewInput{}, fmt.Errorf("tool arguments are not valid JSON")
 	}
@@ -84,6 +88,6 @@ func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessag
 			in.Background = &background
 		}
 	}
-	in.Scripts, in.ScriptCaptureStatus = captureScripts(in.WorkingDir, tool, arguments)
+	in.Scripts, in.ScriptCaptureStatus = capture(in.WorkingDir, tool, arguments)
 	return in, nil
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -19,6 +20,7 @@ var scriptInterpreter = regexp.MustCompile(`^(python[0-9.]*|bash|sh|zsh|fish|nod
 
 type scriptReference struct {
 	path, problem string
+	caution       string // attach the content, but not as complete evidence
 	direct        bool
 	inline        bool
 	generated     bool
@@ -58,17 +60,29 @@ func scriptReferences(command, dir string, depth int) []scriptReference {
 }
 
 func scriptReferencesBounded(command, dir string, depth int, remaining *int) []scriptReference {
+	tree, problem := parseReviewShell(command, depth, remaining)
+	if problem != "" {
+		return []scriptReference{{problem: problem}}
+	}
+	return posixScriptReferences(tree, command, dir, depth, remaining)
+}
+
+func parseReviewShell(command string, depth int, remaining *int) (*syntax.File, string) {
 	if *remaining <= 0 || len(command) > maxReviewScriptBytes {
-		return []scriptReference{{problem: "Shell inline execution content exceeds the static analysis total limit"}}
+		return nil, "Shell inline execution content exceeds the static analysis total limit"
 	}
 	*remaining--
 	if depth > 4 {
-		return []scriptReference{{problem: "nested Shell command depth exceeds the static analysis range"}}
+		return nil, "nested Shell command depth exceeds the static analysis range"
 	}
 	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "review")
 	if err != nil {
-		return []scriptReference{{problem: "cannot statically parse the current Shell command: " + err.Error()}}
+		return nil, "cannot statically parse the current Shell command: " + err.Error()
 	}
+	return tree, ""
+}
+
+func posixScriptReferences(tree *syntax.File, command, dir string, depth int, remaining *int) []scriptReference {
 	var refs []scriptReference
 	sourceInputs := map[*syntax.CallExpr]reviewSourceInput{}
 	generated := map[string]scriptReference{}
@@ -361,6 +375,22 @@ func knownScriptExtension(path string) bool {
 }
 
 func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]ReviewScript, string) {
+	if runtime.GOOS == "windows" {
+		switch tool {
+		case "Bash", "Monitor", "shell_open":
+			return captureScriptReferences(workingDir, tool, arguments, windowsScriptReferences)
+		}
+	}
+	return capturePOSIXScripts(workingDir, tool, arguments)
+}
+
+func capturePOSIXScripts(workingDir, tool string, arguments json.RawMessage) ([]ReviewScript, string) {
+	return captureScriptReferences(workingDir, tool, arguments, func(command, dir string) []scriptReference {
+		return scriptReferences(command, dir, 0)
+	})
+}
+
+func captureScriptReferences(workingDir, tool string, arguments json.RawMessage, analyze func(string, string) []scriptReference) ([]ReviewScript, string) {
 	switch tool {
 	case "Bash", "shell_open", "shell_send", "Monitor", "command", "script":
 	default:
@@ -386,13 +416,13 @@ func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]Revie
 	if strings.TrimSpace(command) == "" {
 		return nil, "not_applicable"
 	}
-	refs := scriptReferences(command, workingDir, 0)
+	refs := analyze(command, workingDir)
 	var files []ReviewScript
 	seen := map[string]bool{}
 	status := "complete"
 	total := 0
 	for _, ref := range refs {
-		key := ref.path + ref.problem
+		key := ref.path + ref.problem + ref.caution
 		if ref.inline {
 			hash := sha256.Sum256([]byte(ref.content))
 			key += fmt.Sprintf("%x", hash)
@@ -463,7 +493,11 @@ func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]Revie
 		hash := sha256.Sum256(content)
 		file.SHA256 = fmt.Sprintf("%x", hash)
 		file.Content = string(content)
-		file.Complete = true
+		file.Complete = ref.caution == ""
+		if ref.caution != "" {
+			file.ReadError = ref.caution
+			status = "incomplete"
+		}
 		total += len(content)
 		files = append(files, file)
 	}
@@ -473,6 +507,11 @@ func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]Revie
 	return files, status
 }
 func readScript(path string) ([]byte, error) {
+	// Opening a network path sends the Windows sign-in to a host the command
+	// chose, and review runs before approval.
+	if runtime.GOOS == "windows" && len(path) > 1 && os.IsPathSeparator(path[0]) && (os.IsPathSeparator(path[1]) || path[1] == '?') {
+		return nil, fmt.Errorf("a network or device path is not opened for review")
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err

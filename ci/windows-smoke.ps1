@@ -63,6 +63,8 @@ try {
   Assert-Native 'Windows process and instance tests'
   go test -count=1 ./internal/toolenv
   Assert-Native 'Tool environment tests'
+  go test -count=1 ./intercept -run '^TestWindowsReview'
+  Assert-Native 'Windows approval review tests'
   # These need no database; the package setup must still not find another one.
   $env:ARTEX_PG_DSN = "postgres://qa@127.0.0.1:$port/postgres?sslmode=disable"
   go test -count=1 ./agent ./server -run '^Test(BashEnvPutsDotEnvVariablesLowest|ProviderUsesEndpointWithheldFromTools|SavedKeyAllowedForEndpoint)$'

@@ -11,11 +11,15 @@ import (
 func reviewCommandForTest(t *testing.T, dir, command string) ReviewInput {
 	t.Helper()
 	args, _ := json.Marshal(map[string]string{"command": command})
-	in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), dir), "Bash", args)
+	in, err := buildReviewInput(WithReviewWorkingDirectory(t.Context(), dir), "Bash", args, capturePOSIXScripts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return in
+}
+
+func posixFixturePath(path string) string {
+	return "'" + strings.ReplaceAll(filepath.ToSlash(path), "'", "'\\''") + "'"
 }
 
 func TestScriptResolutionLiteralConstantsAndInterpreterModes(t *testing.T) {
@@ -30,7 +34,8 @@ func TestScriptResolutionLiteralConstantsAndInterpreterModes(t *testing.T) {
 		{"constant_native_options", `C='timeout 3 python3'; $C ./check.py`, "complete"},
 		{"constant_interpreter", `C='python3'; $C ./check.py`, "complete"},
 		{"constant_script_entry", `C='./check.py'; $C`, "complete"},
-		{"constant_path", `D='` + dir + `'; python3 $D/check.py`, "complete"},
+		{"constant_path", "D=" + posixFixturePath(dir) + `; python3 "$D/check.py"`, "complete"},
+		{"unquoted_constant_path", "D=" + posixFixturePath(dir) + `; python3 $D/check.py`, "complete"},
 		{"quoted_constant_path", `F='spaced name.py'; python3 "$F"`, "complete"},
 		{"escaped_path", `python3 spaced\ name.py`, "complete"},
 		{"quoted_brackets", `python3 'literal[1].py'`, "complete"},
@@ -206,7 +211,7 @@ func mustCanonicalPath(t *testing.T, path string) string {
 
 func TestGeneratedPipelineSnapshots(t *testing.T) {
 	dir := t.TempDir()
-	for _, prefix := range []string{"", "cd " + dir + " && "} {
+	for _, prefix := range []string{"", "cd " + posixFixturePath(dir) + " && "} {
 		in := reviewCommandForTest(t, dir, prefix+"cat > run.py <<'PY' 2>&1 | tee run.log\nprint('known')\nPY\npython3 run.py")
 		if in.ScriptCaptureStatus != "complete" || len(in.Scripts) != 1 || in.Scripts[0].Content != "print('known')\n" {
 			t.Fatalf("literal pipeline producer lost: %+v", in)

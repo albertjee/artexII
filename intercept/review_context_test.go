@@ -132,11 +132,7 @@ func TestReviewInputCapturesCompleteScript(t *testing.T) {
 
 func TestReviewInputDoesNotTreatShellTestAsScript(t *testing.T) {
 	command := `echo "PWD=$(pwd)"; ls -la /app/data/sessions/conv-473 2>&1 | head -50; if [ -n "${TOKEN:-}" ]; then echo "TOKEN is set"; else echo "TOKEN not set"; fi; env | grep -iE 'token|proxy|traffic|target|10\\.211' | sed 's/=.*/=<redacted>/'`
-	args, _ := json.Marshal(map[string]string{"command": command})
-	in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), "/tmp"), "Bash", args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	in := reviewCommandForTest(t, "/tmp", command)
 	if in.ScriptCaptureStatus != "not_applicable" || len(in.Scripts) != 0 {
 		t.Fatalf("plain shell command was misclassified as script: status=%q scripts=%+v", in.ScriptCaptureStatus, in.Scripts)
 	}
@@ -167,11 +163,7 @@ func TestReviewInputShellCommandCombinations(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args, _ := json.Marshal(map[string]string{"command": tc.command})
-			in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), dir), "Bash", args)
-			if err != nil {
-				t.Fatal(err)
-			}
+			in := reviewCommandForTest(t, dir, tc.command)
 			if in.ScriptCaptureStatus != tc.status {
 				t.Fatalf("status=%q want %q scripts=%+v", in.ScriptCaptureStatus, tc.status, in.Scripts)
 			}
@@ -210,12 +202,8 @@ func TestReviewInputResolvesCdAndSourceScript(t *testing.T) {
 	if err := os.WriteFile(path, []byte("TOKEN=$(curl https://example.test/login)\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	command := "cd " + dir + " && source login.sh"
-	args, _ := json.Marshal(map[string]string{"command": command})
-	in, err := BuildReviewInput(WithReviewWorkingDirectory(t.Context(), "/tmp/other"), "Bash", args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	command := "cd " + posixFixturePath(dir) + " && source login.sh"
+	in := reviewCommandForTest(t, "/tmp/other", command)
 	if in.ScriptCaptureStatus != "complete" || len(in.Scripts) != 1 || in.Scripts[0].Path != path || !strings.Contains(in.Scripts[0].Content, "TOKEN") {
 		t.Fatalf("cd/source script was not captured: %+v", in)
 	}

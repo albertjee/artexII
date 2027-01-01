@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -26,6 +28,109 @@ const jobMemoryLimitMessage = 10
 type jobCompletionPort struct {
 	key  uintptr
 	port windows.Handle
+}
+
+// newKillOnCloseJob creates a job whose processes end when its last handle is
+// closed, which the system does for us if this process dies. The handle is not
+// inheritable, and no breakaway is allowed.
+func newKillOnCloseJob() (windows.Handle, error) {
+	handle, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(handle, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		windows.CloseHandle(handle)
+		return 0, err
+	}
+	return handle, nil
+}
+
+var containProcessTree = sync.OnceValue(func() error {
+	job, err := newKillOnCloseJob()
+	if err != nil {
+		return err
+	}
+	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
+		windows.CloseHandle(job)
+		return err
+	}
+	// Never closed: closing it would end this process before its own cleanup.
+	return nil
+})
+
+// ContainProcessTree puts this process, and so everything it later starts, into
+// a kill-on-close job. It covers children started outside Run, such as the SDK's
+// background and monitor tasks, on normal exit and on a forced kill.
+func ContainProcessTree() error {
+	if err := containProcessTree(); err != nil {
+		return fmt.Errorf("contain the process tree: %w", err)
+	}
+	return nil
+}
+
+// StartContained starts a long-lived command in its own kill-on-close job.
+// release ends the command and everything it started, which killing the direct
+// child does not do when that child is a .cmd shim. It is safe to call twice.
+func StartContained(cmd *exec.Cmd) (release func(), err error) {
+	job, err := newKillOnCloseJob()
+	if err != nil {
+		return nil, fmt.Errorf("create Windows process job: %w", err)
+	}
+	release = sync.OnceFunc(func() {
+		_ = windows.TerminateJobObject(job, 1)
+		_ = windows.CloseHandle(job)
+	})
+	// Suspended until it is in the job, so it cannot start a child outside it.
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
+	if err := cmd.Start(); err != nil {
+		release()
+		return nil, err
+	}
+	if err := assignAndResume(job, uint32(cmd.Process.Pid)); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		release()
+		return nil, fmt.Errorf("contain Windows process: %w", err)
+	}
+	return release, nil
+}
+
+// assignAndResume needs the caller to hold a handle to the process, which keeps
+// pid from being reused.
+func assignAndResume(job windows.Handle, pid uint32) error {
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(process)
+	if err := windows.AssignProcessToJobObject(job, process); err != nil {
+		return err
+	}
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(snapshot)
+	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
+	for err = windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
+		if entry.OwnerProcessID != pid {
+			continue
+		}
+		thread, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
+		if err != nil {
+			return err
+		}
+		defer windows.CloseHandle(thread)
+		_, err = windows.ResumeThread(thread)
+		return err
+	}
+	return fmt.Errorf("find the suspended thread: %w", err)
 }
 
 func prepareCommandJob(_ *exec.Cmd, cfg Config) (*commandJob, error) {

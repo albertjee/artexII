@@ -8,6 +8,11 @@ import (
 	"os/exec"
 )
 
+// StartContained is cmd.Start where there are no Windows jobs.
+func StartContained(cmd *exec.Cmd) (release func(), err error) {
+	return func() {}, cmd.Start()
+}
+
 type commandJob struct{}
 
 func prepareCommandJob(_ *exec.Cmd, _ Config) (*commandJob, error) { return nil, nil }

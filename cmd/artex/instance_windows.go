@@ -4,15 +4,15 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Autumn-27/artex/internal/toolguard"
 )
 
 const instanceLockFile = ".artex-instance.lock"
@@ -32,10 +32,25 @@ func canonicalDataDir(dir string) (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 
-func shutdownEventName(dir string) *uint16 {
-	digest := sha256.Sum256([]byte(strings.ToLower(dir)))
-	name, _ := windows.UTF16PtrFromString(fmt.Sprintf("Local\\ARTEX-Stop-%x", digest))
-	return name
+// shutdownEventName identifies the directory itself rather than its spelling, so
+// a junction or drive alias reaches the same instance.
+func shutdownEventName(dir string) (*uint16, error) {
+	path, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(path, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(handle)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return nil, err
+	}
+	return windows.UTF16PtrFromString(fmt.Sprintf("Local\\ARTEX-Stop-%08x-%08x%08x",
+		info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow))
 }
 
 func openLeaseFile(dir string, disposition uint32) (windows.Handle, error) {
@@ -62,7 +77,17 @@ func acquireDataLease(dir string) (*dataLease, error) {
 	if err != nil {
 		return nil, err
 	}
-	event, err := windows.CreateEvent(nil, 0, 0, shutdownEventName(root))
+	// Only the directory's owner is contained; a refused second start exits anyway.
+	if err := toolguard.ContainProcessTree(); err != nil {
+		windows.CloseHandle(file)
+		return nil, err
+	}
+	name, err := shutdownEventName(root)
+	if err != nil {
+		windows.CloseHandle(file)
+		return nil, err
+	}
+	event, err := windows.CreateEvent(nil, 0, 0, name)
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		windows.CloseHandle(file)
 		return nil, err
@@ -124,6 +149,10 @@ func requestDataShutdown(dir string, timeout time.Duration) error {
 	if err := marker.Close(); err != nil {
 		return err
 	}
+	name, err := shutdownEventName(root)
+	if err != nil {
+		return err
+	}
 	deadline := time.Now().Add(timeout)
 	signaled := false
 	for time.Now().Before(deadline) {
@@ -139,7 +168,7 @@ func requestDataShutdown(dir string, timeout time.Duration) error {
 			return err
 		}
 		if !signaled {
-			event, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, shutdownEventName(root))
+			event, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name)
 			if err == nil {
 				sendErr := windows.SetEvent(event)
 				windows.CloseHandle(event)

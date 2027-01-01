@@ -339,6 +339,10 @@ func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
+		if r.URL.Query().Get("redact") != "false" {
+			s.downloadRedactedBody(w, r, b, side)
+			return
+		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"evidence-%d-%s.bin\"", bid, side))

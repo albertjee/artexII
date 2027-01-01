@@ -310,18 +310,18 @@ func resolveExportScreenshot(workspaceDir, raw string) (string, bool) {
 	return newest, newest != ""
 }
 
-// containedExportScreenshot accepts a path only when, with symbolic links
-// resolved, it is a regular image file inside a findings/screenshots directory of
+// containedExportScreenshot accepts a path only when, with symbolic links and
+// junctions resolved, it is a regular image file inside a findings/screenshots directory of
 // the data directory. It returns the resolved path.
 func containedExportScreenshot(workspaceDir, candidate string) (string, bool) {
 	if !exportScreenshotExt[strings.ToLower(filepath.Ext(candidate))] {
 		return "", false
 	}
-	base, err := filepath.EvalSymlinks(filepath.Clean(workspaceDir))
+	base, err := realPath(filepath.Clean(workspaceDir))
 	if err != nil {
 		return "", false
 	}
-	resolved, err := filepath.EvalSymlinks(candidate)
+	resolved, err := realPath(candidate)
 	if err != nil {
 		return "", false
 	}

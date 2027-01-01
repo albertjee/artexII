@@ -1,4 +1,4 @@
-Rev 1.10 | 2026-12-31
+Rev 1.14 | 2027-01-01
 
 # Changelog
 
@@ -14,7 +14,7 @@ All notable changes to this project are documented in this file. The format is b
 - **On Windows, the per-command memory and process limits are now enforced** for Bash tool commands (foreground and background) and custom command and script tools. Each command, with everything it starts, may commit 2048 MiB of memory (`ARTEX_TOOL_MEMORY_LIMIT_MB`) and run 256 processes at once (`ARTEX_TOOL_PIDS_LIMIT`). Set either variable in ARTEX's own environment (not the tools' `.env` file) to change it, or to `0` to turn that limit off. A command that the memory limit made fail says so.
 - **On Windows, only one ARTEX runs per data directory.** `artexII.bat` no longer replaces a running instance: a second start exits with code 76, and `artexII.bat --stop` stops it. When upgrading from an older build, close the old app and its launcher window yourself once.
 - **Ctrl+Break in the launcher window no longer shuts down PostgreSQL.** A successful PostgreSQL start now prints nothing and the server writes to its log. If `pg_ctl` fails, the launcher window shows its message.
-- **A gated command no longer runs just because nothing matched it.** A shell, `Monitor` or custom command/script call that no rule or model verdict covers now waits for human approval and is denied after the judge ask timeout (300 s by default). Before, it ran whenever the model judge was off. Custom command and script tools are always gated; a saved tool list still controls the built-in tools.
+- **A gated command no longer runs just because nothing matched it.** A shell, `Monitor` or custom command/script call that no rule or model verdict covers now waits for human approval and is denied after the judge ask timeout (300 s by default). Before, it ran whenever the model judge was off. `Bash`, `shell_open`, `shell_send`, `Monitor` and custom command and script tools are always gated, whatever the saved tool list says; the list still controls the other tools.
 - **Stored "allow" judge policies no longer apply to commands, MCP calls or custom HTTP calls.** A failed judge asks a person, and an unanswered question is denied.
 - **Model judge on by default for commands, custom tools and MCP tools.** This adds a model call for each such call that no rule covers. Turning the judge off explicitly keeps it off; commands then go straight to approval.
 - **The planner and main agent now pass the approval gate.** Their tool calls ran with no hooks, so no rule applied to them.
@@ -23,6 +23,14 @@ All notable changes to this project are documented in this file. The format is b
 - **A custom command tool parameter could break out of its PowerShell string.** Values were quoted for a Unix shell but run in PowerShell, and a value containing `{name}` could be substituted again.
 - **A custom tool edited or deleted during a session no longer runs** from that session's older copy.
 - **Stdio MCP servers no longer search their work directory** for programs that `cmd.exe` starts.
+- **Traffic HAR exports, task reports and evidence body downloads are redacted by default.** For reports and evidence bodies the originals are a checkbox that starts unchecked; scripts, and HAR exports, need `redact=false`. HAR file names end in `-redacted` or `-raw`. A binary or very large evidence body cannot be redacted, so its download is refused with a hint, and a redacted HAR leaves it out. Where redaction changes a body in a HAR, its `Content-Encoding` and `Content-Length` headers are removed. What the console shows and what ARTEX stores are unchanged, except that copying a report copies the redacted text.
+- **Exports also remove command line passwords and YAML `name:`/`value:` secrets,** and a cookie set by a target no longer blanks ordinary report text. A cookie value that does not look like a token is removed only where it appears as a cookie.
+- **File tools follow junctions and symbolic links before checking the task workspace.** `Read`, `Write`, `Edit`, `MultiEdit`, `LS`, `Glob` and `Grep` refuse a path that leads out of it through a link, and `Grep` refuses a directory that holds a link to a text file outside it. Links that stay inside keep working.
+- **The workspace file browser and report screenshot copying no longer follow junctions or symbolic links out of the data directory.** Deleting a link removes only the link.
+- **A command tool parameter is refused where it would become interpreter code, an interpreter option or a loaded module,** as with `python -c`, `node -e` or `iex`. Passing parameters to a script file still works.
+- **Custom HTTP tool parameters are encoded for the place they are used in** (URL path, query, JSON, form), cannot extend the host, and line breaks in headers are refused. Pass plain values: one that is already encoded is encoded again, and one placeholder cannot carry several query parameters.
+- **Recognised credentials in a custom tool's code, URL and body are masked** in model reviews and approval records, including approvals to create or update a tool. In code, only known token formats and random-looking values are masked, so the reviewer still sees what runs. Your own rules are checked against the unmasked call, now including headers and proxy.
+- **PostgreSQL can use separate roles for ARTEX and for tests.** `setup-db-roles.ps1` sets them up; ARTEX's role can then no longer create databases and the test role cannot connect to ARTEX's database. `verify-local.ps1` now needs the test role's connection in `ARTEX_TEST_ADMIN_DSN` instead of using `config.json`.
 - **Finding exports are redacted by default** (Markdown, ZIP, CSV and JSON). The raw export is a checkbox that starts unchecked; scripts need `redact=false`. A redacted ZIP has no screenshots or `.bin` files, and binary or very large bodies are left out. Headers named like `X-Custom-Auth` are redacted too. Redaction recognises where secrets usually appear, so check a bundle before sharing it.
 - **Unmatched MCP and custom HTTP calls wait for approval when the model judge is off**, and custom HTTP tools are always gated. The approver sees the method, URL, body, headers and proxy of a custom HTTP call, with recognised credentials masked. An `allow` rule on the tool name exempts a trusted MCP server.
 - **A command tool parameter is refused when it cannot be passed as one literal argument**, for example a value with a double quote on Windows or a `&` sent to a batch file. A template that puts quotes around a `{placeholder}` is refused on every platform: remove the quotes. Where a value is read a second time, as in `powershell -Command`, `bash -c` or an `ssh` remote command, only plain values without spaces are accepted; use a script tool for other values.
@@ -33,6 +41,9 @@ All notable changes to this project are documented in this file. The format is b
 ### Fixed
 
 - **Windows approval review preserves literal PowerShell paths.** Script previews follow supported location changes and report incomplete evidence when the script or working directory cannot be determined. The existing approval policy applies to those incomplete previews.
+- Scan output can be ingested, and finding exports keep their screenshots, when the data directory is below a Windows junction.
+- An `artexII.bat --stop` that is closed or interrupted while it waits no longer keeps the launcher from restarting ARTEX later.
+- The isolated test runner fails when it cannot drop a database, and accepts `--database-prefix`. Several Windows tests no longer depend on leftovers from other tests or on timing.
 - Two task-file tests that used file names Windows cannot create, and `ci/go-tests-isolated.py` failing to drop databases as a non-superuser and printing the database password.
 
 

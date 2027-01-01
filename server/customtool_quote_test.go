@@ -76,11 +76,11 @@ func TestCommandToolRefusesUnsafeCalls(t *testing.T) {
 }
 
 // A value that looks like a placeholder is data, whatever order params are read in.
-func TestRenderTemplateSubstitutesOnce(t *testing.T) {
+func TestRenderHTTPSubstitutesOnce(t *testing.T) {
 	for range 50 {
-		got := renderTemplate("{a} {b}", map[string]any{"a": "{b}", "b": "x"}, identity)
-		if got != "{b} x" {
-			t.Fatalf("rendered %q, want %q", got, "{b} x")
+		got, err := toolguard.RenderHTTP(toolguard.HTTPRequest{Body: "{a} {b}"}, map[string]any{"a": "{b}", "b": "x"})
+		if err != nil || got.Body != "{b} x" {
+			t.Fatalf("rendered %q, %v; want %q", got.Body, err, "{b} x")
 		}
 	}
 }

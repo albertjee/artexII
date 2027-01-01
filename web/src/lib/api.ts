@@ -1041,14 +1041,16 @@ export const api = {
     get<EvidenceBodyPreview>(
       `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&offset=${offset}${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
     ),
+  // The server removes credentials unless raw is set.
   downloadFindingTrafficBody: async (
     id: string,
     bindingId: string,
     side: "request" | "response",
     contextTask?: string,
+    raw?: boolean,
   ) => {
     const response = await apiFetch(
-      `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${raw ? "&redact=false" : ""}${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
     );
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: "Download failed" }));
@@ -1058,7 +1060,7 @@ export const api = {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `evidence-${bindingId}-${side}.bin`;
+    a.download = downloadFilename(response.headers.get("Content-Disposition") ?? "", `evidence-${bindingId}-${side}`);
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
@@ -1396,9 +1398,10 @@ export const api = {
     ).then((r) => ({ ...r, deliveries: arr(r.deliveries) }));
   },
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
-  report: async (task?: string) => {
+  // The server removes credentials unless raw is set.
+  report: async (task?: string, raw?: boolean) => {
     if (MOCK) return mockReport(task);
-    const r = await apiFetch(`/api/report${tq(task)}`, {
+    const r = await apiFetch(`/api/report${tq(task)}${raw ? `${task ? "&" : "?"}redact=false` : ""}`, {
     });
     if (!r.ok) throw new Error(`report: ${r.status}`);
     return r.text();

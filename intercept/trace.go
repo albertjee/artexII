@@ -81,7 +81,7 @@ func (t *Trace) Start(id, tool string, input []byte) {
 		UserMessage: t.user, UserTruncated: t.userCut, CapturedAt: time.Now().UTC(),
 		Context: append([]db.InterceptContextEntry{}, t.entries...), ContextTruncated: t.cut,
 	}}
-	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: string(input)})
+	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: string(maskDefinitionCall(tool, input))})
 }
 
 // WithCall claims the event before model review starts, so subsequent tools

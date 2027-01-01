@@ -41,7 +41,8 @@ func (s *Server) importTrafficHAR(w http.ResponseWriter, r *http.Request) {
 
 // exportTrafficHAR handles GET /api/traffic/export/har: exports filtered
 // traffic exchanges as a HAR 1.2 document using the same filter query
-// parameters as GET /api/traffic.
+// parameters as GET /api/traffic. Credentials are removed unless redact is
+// exactly "false".
 func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 	tr := s.m.Traffic()
 	if tr == nil {
@@ -68,8 +69,16 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var redact func([]*traffic.HARExchange) error
+	stamp := time.Now().UTC().Format("20060102-150405")
+	if q.Get("redact") != "false" {
+		red := newExportRedactor(r.Context(), nil)
+		redact = red.harExchanges
+		stamp += "-redacted"
+	} else {
+		stamp += "-raw"
+	}
 	if taskScoped && len(taskHosts) == 0 {
-		stamp := time.Now().UTC().Format("20060102-150405")
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="artex-traffic-`+stamp+`.har"`)
 		w.Header().Set("X-ARTEX-HAR-Exported", "0")
@@ -89,12 +98,11 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 		RespMin: int64(atoiDefault(q.Get("resp_min"), -1)),
 		RespMax: int64(atoiDefault(q.Get("resp_max"), -1)),
 	}
-	exp, err := tr.ExportHAR(pageQuery)
+	exp, err := tr.ExportHAR(pageQuery, redact)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	stamp := time.Now().UTC().Format("20060102-150405")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="artex-traffic-`+stamp+`.har"`)
 	w.Header().Set("X-ARTEX-HAR-Exported", strconv.Itoa(exp.Exported))

@@ -21,6 +21,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 )
@@ -306,7 +307,7 @@ var (
 	curlUserRE       = regexp.MustCompile(`(?:\s-u|--user)[ =]+["']?([^\s"':]+:[^\s"']+)`)
 	bearerRE         = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
 	basicRE          = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/]{8,}={0,2})`)
-	knownTokenRE     = regexp.MustCompile(`(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,})`)
+	knownTokenRE     = intercept.KnownToken
 	nonLetterInToken = regexp.MustCompile(`[0-9._~+/=]`)
 
 	encodedRE      = regexp.MustCompile("[^\\s&=?#\"'<>`]*%[0-9A-Fa-f]{2}[^\\s&=?#\"'<>`]*")
@@ -330,14 +331,30 @@ const maxDecodeDepth = 3
 func (r *exportRedactor) scrub(s string) string { return r.scrubAt(s, 0) }
 
 func (r *exportRedactor) scrubAt(s string, depth int) string {
-	if depth < maxDecodeDepth && strings.Contains(s, "%") {
-		s = encodedRE.ReplaceAllStringFunc(s, func(v string) string { return r.encodedValue(v, depth) })
-	}
 	s = privateKeyRE.ReplaceAllStringFunc(s, r.hide)
 	s = replaceValues(s, headerNameRE, r.headerValue)
 	s = replaceValues(s, inlineCookieRE, r.inlineCookie)
 	s = replaceValues(s, curlCookieRE, r.curlCookie)
+	// After the cookie rules: what a cookie value decodes to is the target's choice.
+	if depth < maxDecodeDepth && strings.Contains(s, "%") {
+		s = encodedRE.ReplaceAllStringFunc(s, func(v string) string { return r.encodedValue(v, depth) })
+	}
 	s = replaceValues(s, inlineAuthRE, r.inlineAuth)
+	// These are skipped where they cannot match: each is another pass over s.
+	if strings.Contains(s, "--") {
+		s = replaceValues(s, flagPasswordRE, r.namedPassword)
+	}
+	if strings.Contains(s, "_P") {
+		s = replaceValues(s, envPasswordRE, r.namedPassword)
+	}
+	if strings.Contains(s, "-p") {
+		s = r.commandPasswords(s)
+	}
+	if strings.Contains(s, "value:") {
+		s = replaceValues(s, yamlNameRE, r.yamlValue)
+		s = replaceGroup(s, yamlValueFirstRE, 2, r.yamlValueFirst)
+		s = objectRE.ReplaceAllStringFunc(s, r.flowMapping)
+	}
 	if strings.Contains(s, "|") {
 		s = r.tables(s)
 	}
@@ -442,14 +459,18 @@ func (r *exportRedactor) inlineCookie(m []string, rest string) (int, string) {
 			break
 		}
 		out.WriteString(rest[end : end+loc[4]])
-		out.WriteString(r.hide(rest[end+loc[4] : end+loc[5]]))
+		// What follows the first pair of Set-Cookie is attributes.
+		if value := rest[end+loc[4] : end+loc[5]]; m[1] == "" || end == 0 || cookieAttribute(rest[end+loc[2]:end+loc[3]]) {
+			out.WriteString(r.hideCookie(value))
+		} else {
+			out.WriteString(value)
+		}
 		end += loc[1]
 		next := end
 		for next < len(rest) && (rest[next] == ';' || rest[next] == ' ') {
 			next++
 		}
-		// What follows the first pair of Set-Cookie is attributes.
-		if m[1] != "" || next == end || !cookieValueRE.MatchString(rest[next:]) {
+		if next == end || !cookieValueRE.MatchString(rest[next:]) {
 			break
 		}
 		out.WriteString(rest[end:next])
@@ -642,11 +663,13 @@ func (r *exportRedactor) headerValue(m []string, rest string) (int, string) {
 		}
 		return end, lead + strings.Join(parts, ";")
 	case name == "set-cookie":
-		first, attributes, more := strings.Cut(value, ";")
-		if more {
-			attributes = ";" + attributes
+		parts := strings.Split(value, ";")
+		for i, part := range parts {
+			if i == 0 || cookieAttribute(part) {
+				parts[i] = r.cookiePair(part)
+			}
 		}
-		return end, lead + r.cookiePair(first) + attributes
+		return end, lead + strings.Join(parts, ";")
 	case strings.HasSuffix(name, "authorization"), strings.HasSuffix(name, "authentication"):
 		scheme, credential, ok := strings.Cut(value, " ")
 		if ok && len(scheme) <= 16 {
@@ -670,7 +693,7 @@ func (r *exportRedactor) cookiePair(pair string) string {
 	if !ok || strings.TrimSpace(value) == "" {
 		return pair
 	}
-	return name + "=" + r.hide(strings.Trim(value, "\" `"))
+	return name + "=" + r.hideCookie(strings.Trim(value, "\" `"))
 }
 
 // quotedKeyValue handles JSON and similar "name": value text, also when the
@@ -772,11 +795,7 @@ func (r *exportRedactor) labelValue(_ []string, rest string) (int, string) {
 	if word == "" {
 		return 0, ""
 	}
-	// A short plain word is as likely to be prose as a secret: remove it here only.
-	if len(word) < 12 && strings.Trim(word, "abcdefghijklmnopqrstuvwxyz") == "" {
-		return len(lead) + len(word), lead + redactedMark
-	}
-	return len(lead) + len(word), lead + r.hide(word)
+	return len(lead) + len(word), lead + r.hideWord(word)
 }
 
 // formBody redacts an urlencoded body field by field. Only "&" separates fields,
@@ -942,7 +961,6 @@ func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapsh
 	if side == "response" {
 		head = snapshot.RespHead
 	}
-	encoding := contentEncoding(head)
 	f, _, err := store.OpenBody(snapshot, side)
 	var raw []byte
 	if err == nil {
@@ -953,6 +971,12 @@ func readRedactableBody(store *evidence.Store, snapshot db.TrafficEvidenceSnapsh
 		log.Printf("[export] %s body of snapshot %s left out: %v", side, snapshot.ID, err)
 		return nil, unreadableBody
 	}
+	return redactableBody(raw, contentEncoding(head))
+}
+
+// redactableBody decodes a captured body and reports why it cannot be included
+// in a redacted export, if it cannot.
+func redactableBody(raw []byte, encoding string) (data []byte, omitted string) {
 	data = raw
 	if encoding != "" {
 		decoded, err := decodeBody(raw, encoding)

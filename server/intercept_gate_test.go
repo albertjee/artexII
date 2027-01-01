@@ -3,7 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -73,7 +78,7 @@ func TestInterceptReviewRendersTheExecutedCommand(t *testing.T) {
 		`{"n":12345678901,"a":"x y; z","list":{"k":"v"}}`, `{"a":null}`,
 	} {
 		want, wantErr := executedCommand(t, template, schema, input)
-		reviewed, err := ic.ReviewArguments(key, []byte(input))
+		_, reviewed, err := ic.ReviewArguments(key, []byte(input))
 		if wantErr != nil {
 			// What the executor refuses, the gate refuses for the same reason.
 			if err == nil || err.Error() != wantErr.Error() {
@@ -95,5 +100,52 @@ func TestInterceptReviewRendersTheExecutedCommand(t *testing.T) {
 		if doc.CustomTool.Rendered != want {
 			t.Errorf("input %s\n reviewed %q\n executed %q", input, doc.CustomTool.Rendered, want)
 		}
+	}
+}
+
+func TestInterceptReviewShowsTheSentHTTPRequest(t *testing.T) {
+	pg := interceptGateDB(t)
+	const key = "gate_http_parity"
+	var path, query, body string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		path, query, body = r.URL.EscapedPath(), r.URL.RawQuery, string(b)
+	}))
+	defer srv.Close()
+	exec, _ := json.Marshal(httpExec{Method: "POST", URL: srv.URL + "/{p}?q={p}", Body: `{"p":"{p}"}`,
+		Headers: map[string]string{"X-Test": "{h}"}})
+	_ = pg.DeleteCustomTool(key)
+	if err := pg.CreateCustomTool(&db.Tool{Key: key, Kind: "http", Enabled: true, Exec: exec,
+		Schema: json.RawMessage(`{"type":"object","properties":{"p":{"type":"string"},"h":{"type":"string"}}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteCustomTool(key) })
+	ic := intercept.New(pg)
+
+	params := map[string]any{"p": `a b"&x=1`, "h": "ok"}
+	input, _ := json.Marshal(params)
+	_, reviewed, err := ic.ReviewArguments(key, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		CustomTool struct{ URL, Body string } `json:"custom_tool"`
+	}
+	if err := json.Unmarshal(reviewed, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Server{}).runHTTPTool(t.Context(), exec, params, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := srv.URL + path + "?" + query; doc.CustomTool.URL != want || doc.CustomTool.Body != body {
+		t.Errorf("reviewed %q %q, sent %q %q", doc.CustomTool.URL, doc.CustomTool.Body, want, body)
+	}
+
+	// What the executor refuses, the gate refuses for the same reason.
+	_, _, err = ic.ReviewArguments(key, []byte(`{"p":"a","h":"x\r\ny"}`))
+	var refused *toolguard.RefusedError
+	res, runErr := (&Server{}).runHTTPTool(t.Context(), exec, map[string]any{"p": "a", "h": "x\r\ny"}, nil)
+	if runErr != nil || !errors.As(err, &refused) || !strings.Contains(res.Flatten(), refused.Error()) {
+		t.Errorf("review error %v, execution %v %s", err, runErr, res.Flatten())
 	}
 }

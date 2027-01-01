@@ -94,7 +94,7 @@ func TestHARImportExportRoundTripAndSafety(t *testing.T) {
 	}
 
 	// Export HAR and verify valid JSON + binary base64 preservation.
-	exp, err := tr.ExportHAR(PageQuery{Host: "app.example.com", RespMin: -1, RespMax: -1})
+	exp, err := tr.ExportHAR(PageQuery{Host: "app.example.com", RespMin: -1, RespMax: -1}, nil)
 	if err != nil {
 		t.Fatalf("ExportHAR: %v", err)
 	}

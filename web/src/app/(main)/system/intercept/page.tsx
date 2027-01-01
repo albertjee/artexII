@@ -97,6 +97,7 @@ const SDK_EXEC = (ui: UITranslate): Tool[] => [
   sdkTool("shell_read", ui("screen.843fdf4747ee59")),
   sdkTool("shell_close", ui("screen.794f97024f0ac5")),
   sdkTool("shell_list", ui("screen.1a4d66f6a7c6b8")),
+  sdkTool("Monitor", ui("screen.monitorTool")),
 ];
 
 const SDK_WRITE = (ui: UITranslate): Tool[] => [
@@ -114,6 +115,7 @@ const SDK_KEYS = new Set([
   "shell_read",
   "shell_close",
   "shell_list",
+  "Monitor",
   "Write",
   "Edit",
   "MultiEdit",
@@ -137,8 +139,12 @@ function groupTools(dbTools: Tool[], ui: UITranslate) {
 
 // ---- form state ----
 
-// Custom tools and platform changes are intercepted whatever the saved list says.
-const PLATFORM_CHANGES = [
+// Custom tools, command tools and platform changes are intercepted whatever the saved list says.
+const LOCKED_TOOLS = [
+  "Bash",
+  "shell_open",
+  "shell_send",
+  "Monitor",
   "create_mcp",
   "update_mcp",
   "create_custom_tool",
@@ -147,7 +153,7 @@ const PLATFORM_CHANGES = [
   "update_skill_file",
   "delete_assets_by_host",
 ];
-const alwaysIntercepted = (t: { key: string; system?: boolean }) => !t.system || PLATFORM_CHANGES.includes(t.key);
+const alwaysIntercepted = (t: { key: string; system?: boolean }) => !t.system || LOCKED_TOOLS.includes(t.key);
 
 type RuleForm = {
   name: string;

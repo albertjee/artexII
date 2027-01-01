@@ -48,11 +48,18 @@ func (d *customDefinition) renderHTTP(exec []byte, params map[string]any) error 
 	if d.Method == "" {
 		d.Method = "GET"
 	}
-	filled, err := toolguard.RenderHTTP(toolguard.HTTPRequest{URL: spec.URL, Body: spec.Body, Headers: spec.Headers}, params)
+	// The first call refuses what the executor refuses. The second shows the same
+	// request with the credentials of the templates masked; parameters stay.
+	request := toolguard.HTTPRequest{URL: spec.URL, Body: spec.Body, Headers: spec.Headers}
+	if _, err := toolguard.RenderHTTP(request, params); err != nil {
+		return err
+	}
+	request.URL, request.Body = maskCredentials(spec.URL), maskCredentials(spec.Body)
+	shown, err := toolguard.RenderHTTP(request, params)
 	if err != nil {
 		return err
 	}
-	d.URL, d.Body = filled.URL, filled.Body
+	d.URL, d.Body = shown.URL, shown.Body
 	d.Headers = make(map[string]string, len(spec.Headers))
 	for name, template := range spec.Headers {
 		d.Headers[name] = maskHeader(name, template, values)
@@ -168,7 +175,7 @@ func (i *Interceptor) ReviewArguments(name string, input []byte) ([]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("arguments of %s: %w", name, err)
 	}
-	def := customDefinition{Kind: t.Kind, Command: spec.Command, Code: spec.Code}
+	def := customDefinition{Kind: t.Kind, Command: spec.Command, Code: maskCredentials(spec.Code)}
 	if t.Kind == "command" {
 		// The same call the executor makes, so both render or both refuse.
 		if def.Rendered, err = toolguard.RenderCommand(def.Command, params); err != nil {

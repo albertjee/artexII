@@ -1,0 +1,92 @@
+package intercept
+
+import (
+	"regexp"
+	"strings"
+)
+
+// This file masks the credentials written into a custom tool's code, URL and
+// body before they are reviewed. The patterns are narrow on purpose: a judge or
+// approver has to keep seeing what a call does, so only text that cannot be a
+// command is hidden.
+
+// KnownToken matches the token formats that are recognisable on their own.
+var KnownToken = regexp.MustCompile(`(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,})`)
+
+const (
+	secretName = `(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|cookie|session(?:id)?)`
+	// One word with no room for a command: no spaces, brackets or pipes.
+	secretWord = `[A-Za-z0-9._~+/=@!%^*?,:$&-]{3,}`
+)
+
+var (
+	privateKeyBlock = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=]|\\[rn]|\r?\n[ \t]*)+-----END [A-Z ]*PRIVATE KEY-----`)
+	authToken       = regexp.MustCompile(`(?i)\b(?:bearer|basic)[ \t]+([A-Za-z0-9_+=-][A-Za-z0-9._~+/=-]{7,})`)
+	urlUserinfo     = regexp.MustCompile("://([^/\\s\"'`<>()?#|;\\\\]+)@")
+	curlPassword    = regexp.MustCompile("(?:^|\\s)(?:-u|--user)(?:=|[ \t]+)[\"']?[^\\s\"':{}]+:([^\\s\"'{}()<>|;&`]+)")
+	// Text between the placeholders of a user name and password.
+	userinfoText = regexp.MustCompile(`\{\w+\}|[^{}:]+`)
+
+	// A value given to a name that says it is secret: after a flag, quoted,
+	// joined with "=" as in a query or form, or in a header.
+	namedSecrets = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)--[\w-]*` + secretName + `(?:=|[ \t]+)([A-Za-z0-9_+=@!%^*][A-Za-z0-9._~+/=@!%^*:,-]{2,})`),
+		regexp.MustCompile(`(?i)` + secretName + `(?:\\*["'])?[ \t]*(?::=|=>|[:=])[ \t]*\\*["'](` + secretWord + `)\\*["']`),
+		regexp.MustCompile("(?i)" + secretName + `=([A-Za-z0-9._~+/=@!%^*$:,-]{3,})(?:$|[\s&#;"'{])`),
+		regexp.MustCompile(`(?i)` + secretName + `:[ \t]*(` + secretWord + `)["']`),
+	}
+)
+
+// maskGroup replaces the first group of every match with what hide returns.
+func maskGroup(s string, re *regexp.Regexp, hide func(string) string) string {
+	var out strings.Builder
+	last := 0
+	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+		out.WriteString(s[last:m[2]])
+		out.WriteString(hide(s[m[2]:m[3]]))
+		last = m[3]
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+// hideValue masks a value unless it may be what the call acts on: a path, an
+// address, a variable or a shell trick.
+func hideValue(v string) string {
+	for _, prefix := range []string{"/", "./", "../", "~", "$"} {
+		if strings.HasPrefix(v, prefix) {
+			return v
+		}
+	}
+	if strings.Contains(v, "://") || strings.Contains(v, "$IFS") || strings.Trim(v, "*") == "" {
+		return v
+	}
+	return "***"
+}
+
+func hideUserinfo(userinfo string) string {
+	if !strings.Contains(userinfo, "{") {
+		return "***"
+	}
+	return userinfoText.ReplaceAllStringFunc(userinfo, func(part string) string {
+		if strings.HasPrefix(part, "{") {
+			return part
+		}
+		return "***"
+	})
+}
+
+func hideAll(string) string { return "***" }
+
+// maskCredentials masks the credentials recognised in s. Placeholders stay.
+func maskCredentials(s string) string {
+	s = privateKeyBlock.ReplaceAllString(s, "***")
+	s = KnownToken.ReplaceAllString(s, "***")
+	s = maskGroup(s, authToken, hideAll)
+	s = maskGroup(s, urlUserinfo, hideUserinfo)
+	s = maskGroup(s, curlPassword, hideAll)
+	for _, re := range namedSecrets {
+		s = maskGroup(s, re, hideValue)
+	}
+	return s
+}

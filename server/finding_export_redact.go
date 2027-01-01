@@ -21,6 +21,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 )
@@ -306,7 +307,7 @@ var (
 	curlUserRE       = regexp.MustCompile(`(?:\s-u|--user)[ =]+["']?([^\s"':]+:[^\s"']+)`)
 	bearerRE         = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
 	basicRE          = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/]{8,}={0,2})`)
-	knownTokenRE     = regexp.MustCompile(`(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,})`)
+	knownTokenRE     = intercept.KnownToken
 	nonLetterInToken = regexp.MustCompile(`[0-9._~+/=]`)
 
 	encodedRE      = regexp.MustCompile("[^\\s&=?#\"'<>`]*%[0-9A-Fa-f]{2}[^\\s&=?#\"'<>`]*")

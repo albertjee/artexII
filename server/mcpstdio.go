@@ -101,6 +101,7 @@ type stdioMCPClient struct {
 	cmd       *exec.Cmd
 	stdin     io.Closer
 	stderr    *tailBuffer
+	release   func() // ends whatever the server started, see StartContained
 	closeOnce sync.Once
 	waitOnce  sync.Once
 	waitDone  chan struct{} // closed once the child is reaped and its stderr fully copied
@@ -133,10 +134,12 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 	}
 	stderr := newTailBuffer(4096)
 	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
+	release, err := toolguard.StartContained(cmd)
+	if err != nil {
 		return nil, err
 	}
 	c := &stdioMCPClient{
+		release:  release,
 		server:   server,
 		w:        stdin,
 		pending:  map[int]chan stdioRPCResponse{},
@@ -331,6 +334,9 @@ func (c *stdioMCPClient) Close() error {
 			_ = c.stdin.Close()
 		}
 		if c.cmd != nil && c.cmd.Process != nil {
+			if c.release != nil {
+				c.release()
+			}
 			_ = c.cmd.Process.Kill()
 			<-c.reap()
 		}

@@ -247,6 +247,14 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	}
 
 	s := newAdmissionTestServer(m, nil)
+	// A cancelled context lets the coordinator exit, and drop its marker, before
+	// the assertion below. Keep it live, and mark the task as already run so that
+	// promotion starts no agent loops.
+	ctx, cancel := context.WithCancel(context.Background())
+	s.ctx = ctx
+	s.engine.started.Store(task.ID, true)
+	defer s.engine.StopTask(task.ID)
+	defer cancel()
 	s.engine.settling.Store(task.ID, true)
 	s.engine.deadline.Store(task.ID, oldClock.DeadlineAt)
 	s.engine.stamped.Store(task.ID, true)
@@ -279,7 +287,7 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	}
 
 	// Release the only slot and promote the revived task. The test server uses a
-	// cancelled root context so no real Agent call races these state assertions.
+	// task is marked started, so no real Agent call races these state assertions.
 	s.engine.Pause(holder.ID, agent.AbortPausedByUser)
 	if err := m.ApplyTaskPause(holder.ID); err != nil {
 		t.Fatal(err)

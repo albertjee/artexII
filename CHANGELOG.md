@@ -1,4 +1,4 @@
-Rev 1.4 | 2026-12-31
+Rev 1.5 | 2026-12-31
 
 # Changelog
 
@@ -8,6 +8,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- **Tools no longer inherit ARTEX's whole environment.** Shells, command and script tools and stdio MCP servers get an allowlisted set of variables. Other variables, such as `JAVA_HOME` or `GITHUB_TOKEN`, are dropped and their names are logged at startup. To pass one to tools, put it in a `.env` file next to `config.json` and restart. ARTEX refuses to pass its database settings and model API keys from that file, as well as `PATH`, `HOME`, temp and Python path names.
+- **On Windows, everything a tool starts ends when ARTEX exits or is killed,** including stdio MCP servers behind a `.cmd` shim.
+- **On Windows, only one ARTEX runs per data directory.** `artexII.bat` no longer replaces a running instance: a second start exits with code 76, and `artexII.bat --stop` stops it. When upgrading from an older build, close the old app and its launcher window yourself once.
+- **Ctrl+Break in the launcher window no longer shuts down PostgreSQL.** The output of starting PostgreSQL now goes to its log only.
 - **A gated command no longer runs just because nothing matched it.** A shell, `Monitor` or custom command/script call that no rule or model verdict covers now waits for human approval and is denied after the judge ask timeout (300 s by default). Before, it ran whenever the model judge was off. Custom command and script tools are always gated; a saved tool list still controls the built-in tools.
 - **Stored "allow" judge policies no longer apply to commands, MCP calls or custom HTTP calls.** A failed judge asks a person, and an unanswered question is denied.
 - **Model judge on by default for commands, custom tools and MCP tools.** This adds a model call for each such call that no rule covers. Turning the judge off explicitly keeps it off; commands then go straight to approval.

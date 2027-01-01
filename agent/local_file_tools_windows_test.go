@@ -193,6 +193,46 @@ func TestSearchToolsCheckTheDefaultDirectoryForEmptyArguments(t *testing.T) {
 	}
 }
 
+// Oversized search output is saved to the output directory, which is inside the
+// workspace and so can be replaced with a junction.
+func TestSearchOutputIsNotSavedOutsideWorkspace(t *testing.T) {
+	t.Setenv("NORMA_RIPGREP_NO_INSTALL", "1")
+	base := t.TempDir()
+	work, outside := filepath.Join(base, "work"), filepath.Join(base, "outside")
+	mustWrite(t, filepath.Join(outside, "secret.txt"), outsideMarker)
+	mustWrite(t, filepath.Join(work, "a-rather-long-file-name.txt"), "MARK in a rather long line of text")
+	spill := filepath.Join(work, "cmd-output")
+
+	search := func() {
+		t.Helper()
+		for _, tool := range wrapLocalFileTools(guardedDefaultTools(), work, "") {
+			in := map[string]string{"LS": "{}", "Glob": `{"pattern":"*.txt"}`,
+				"Grep": `{"pattern":"MARK","output_mode":"content"}`}[tool.Name()]
+			if in == "" {
+				continue
+			}
+			tc := &actool.ToolContext{WorkingDir: work, OutputDir: spill, MaxOutputChars: 10}
+			res, err := tool.Call(context.Background(), []byte(in), tc)
+			if err != nil || res.IsError {
+				t.Errorf("%s: %s %v", tool.Name(), res.Flatten(), err)
+			}
+		}
+	}
+
+	junction(t, spill, outside)
+	search()
+	requireUntouched(t, outside)
+
+	// An ordinary output directory still receives the full output.
+	if err := os.Remove(spill); err != nil {
+		t.Fatal(err)
+	}
+	search()
+	if saved, err := os.ReadDir(spill); err != nil || len(saved) != 3 {
+		t.Errorf("saved output files: %v %v", saved, err)
+	}
+}
+
 // A workspace below a junction, or one that is a junction, stays usable, as do
 // junctions that stay inside the workspace.
 func TestFileToolsWorkThroughJunctions(t *testing.T) {

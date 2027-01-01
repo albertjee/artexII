@@ -54,7 +54,24 @@ func (c *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	return c.CoreTool.Call(ctx, rewritten, tc)
+	return c.CoreTool.Call(ctx, rewritten, c.confineOutputDir(tc))
+}
+
+// confineOutputDir stops oversized output from being saved outside the
+// workspace: if the output directory leads out of it, the output is cut short.
+func (c *confinedFileTool) confineOutputDir(tc *actool.ToolContext) *actool.ToolContext {
+	if tc == nil || tc.OutputDir == "" {
+		return tc
+	}
+	// Absolute first: resolveConfinedPath reads a relative path from the root.
+	if dir, err := filepath.Abs(tc.OutputDir); err == nil {
+		if _, ok := resolveConfinedPath(c.hostRoot, "", dir); ok {
+			return tc
+		}
+	}
+	confined := *tc
+	confined.OutputDir = ""
+	return &confined
 }
 
 func (c *confinedFileTool) checkAndRewriteInput(in json.RawMessage) (json.RawMessage, error) {

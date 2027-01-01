@@ -1199,6 +1199,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         pattern: editPattern.trim(),
         note: editNote.trim(),
         enabled: r.enabled,
+        expires_at: r.expires_at,
       });
       setEditId(null);
       await load();

@@ -72,7 +72,7 @@ func (t *ToolSet) verifierHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 				return http.ErrUseLastResponse
 			}
-			return nil
+			return t.checkVerifierTarget(req.URL.String())
 		},
 	}
 }
@@ -458,6 +458,10 @@ func (t *ToolSet) runRaceHTTP(ctx context.Context, client *http.Client, method, 
 	}
 	if concurrency > maxRaceConcurrency {
 		concurrency = maxRaceConcurrency
+	}
+
+	if profile := egress.Default().Profile(); profile != egress.ProfileOff {
+		return raceResult{}, fmt.Errorf("race_http cannot run under the %q noise profile: the requests would be sent one after another and hide a race; the operator can turn the profile off", profile)
 	}
 
 	type one struct {

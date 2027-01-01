@@ -148,6 +148,26 @@ func maskUserinfo(address string) string {
 	return address[:start] + "***" + address[at:]
 }
 
+// maskHTTPCall shows the request of an active HTTP tool with credentials masked.
+// The fields are those the tools read.
+func maskHTTPCall(input []byte) ([]byte, error) {
+	var call struct {
+		URL         string            `json:"url"`
+		Method      string            `json:"method,omitempty"`
+		Headers     map[string]string `json:"headers,omitempty"`
+		Body        string            `json:"body,omitempty"`
+		Concurrency int               `json:"concurrency,omitempty"`
+	}
+	if err := json.Unmarshal(input, &call); err != nil {
+		return nil, err
+	}
+	call.URL, call.Body = maskCredentials(call.URL), maskCredentials(call.Body)
+	for name, value := range call.Headers {
+		call.Headers[name] = maskHeader(name, value, nil)
+	}
+	return json.Marshal(call)
+}
+
 // ReviewArguments returns a call as rules read it, exactly as it will run, and
 // as the judge and the approver see it, with credentials masked. For a custom
 // tool both hold the definition together with the parameters it will run with.
@@ -156,6 +176,12 @@ func maskUserinfo(address string) string {
 func (i *Interceptor) ReviewArguments(name string, input []byte) (match, shown []byte, err error) {
 	if strings.HasPrefix(name, "mcp__") || !customToolKey.MatchString(name) {
 		return input, input, nil
+	}
+	if activeHTTPTools[name] {
+		if shown, err = maskHTTPCall(input); err != nil {
+			return nil, nil, fmt.Errorf("arguments of %s: %w", name, err)
+		}
+		return input, shown, nil
 	}
 	t, err := i.db.GetTool(name)
 	if err != nil {

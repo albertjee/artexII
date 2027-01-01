@@ -1,4 +1,4 @@
-Rev 1.19 | 2027-01-01
+Rev 1.20 | 2027-01-01
 
 # Changelog
 
@@ -20,6 +20,16 @@ All notable changes to this project are documented in this file. The format is b
 ### Security
 
 - **`race_http` and `verify_graphql` need a verdict.** They send requests to a target, so a rule, the model judge or a person decides each call, whatever the saved tool list says. An `allow` rule on the tool name exempts one.
+- **An expired allow rule keeps its task closed.** When the only allow rule of a task ran out, every host became permitted.
+- **Reviewing a command no longer expands braces.** `{1..1000000000}` could use up the server's memory before any verdict.
+- **The login limit also holds for requests sent together,** because checking and counting are now one step.
+- **`race_http` and `verify_graphql` check asset rules on every redirect,** and approval records show their credentials masked. `race_http` refuses to run under a noise profile, which would send the requests one after another and hide a race.
+- **Traffic IDs are plain data in PoC bundles.** One from an imported archive could add a line to `reproduce.sh` or choose a path in the ZIP. A bundle's verification status is now judged each time instead of staying `verified`.
+- **Exact asset rules also match a trailing dot and the IPv6 form of an IPv4 address.**
+- **Built-in domain rules match the end of a name,** with or without a country code, so `.int` and `.mil` no longer block `db.internal` or `www.milan.it`. Rules you wrote still match anywhere.
+- **The new host-protection rules apply to command tools only,** and no longer deny a `/proc/self/environ` file inclusion test in a URL.
+- **Rule expiry is kept** when a task is created with a temporary rule and when a task rule is edited in the console.
+- **Uploading a file name that Windows cannot hold no longer hangs,** and neither does stopping the DNS callback listener right after it starts.
 - **PoC bundles are redacted by default,** like the other finding exports, including the curl commands in `reproduce.sh`. The bundle says so in `redacted`, and its hashes describe the redacted content. The console downloads the redacted bundle; the original needs `redact=false`.
 - **Tools no longer inherit ARTEX's whole environment.** Shells, command and script tools and stdio MCP servers get an allowlisted set of variables. Other variables, such as `JAVA_HOME` or `GITHUB_TOKEN`, are dropped and their names are logged at startup. To pass one to tools, put it in a `.env` file next to `config.json` and restart. The `Monitor` tool does not receive the `.env` variables. Docker deployments do not mount a `.env` file, so custom variables set in `.env.safe` no longer reach tools there. From `.env`, ARTEX refuses to pass its database password and connection string and model API keys, including percent-encoded copies. It also refuses temp names and names that change how commands or modules are found or what runs before them, such as `PATH`, `PATHEXT`, `ComSpec`, `SystemRoot`, `windir`, `APPDATA`, `USERPROFILE`, `HOME`, `PSModulePath`, `PYTHONPATH`, `NODE_OPTIONS`, `BASH_ENV` and `LD_PRELOAD`.
 - **`ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` are no longer passed to tools when they contain a user name, password or query string.** The name is logged at startup. ARTEX itself still uses the value for a model profile that has no endpoint.
@@ -80,7 +90,7 @@ All notable changes to this project are documented in this file. The format is b
 - **F6 — Auth hardening (`server/auth.go`, `server/env_scrub.go`)**: adds monotonic `auth.password_version` JWT revocation on password change, IPv4 `/32` + IPv6 `/64` failed-login rate limiting (20 failures / 5 min → `429`), and optional `ARTEX_SETUP_TOKEN` first-run guard (scrubbed from `os.Environ()` at startup).
 - **F7 — Loopback-default `/mcp` allowlist (`server/mcp_server_access.go`)**: empty `allowed_ips` now permits loopback callers (`127.0.0.1`, `::1`) only; remote callers require explicit IPs/CIDRs.
 - **AST shell-decoded intercept matching (`intercept/shell_decode.go`)**: decodes quoted/escaped/ANSI-C shell commands (`r'm' -rf`, `c\url | s\h`, `$'rm'`) and clustered `curl -XDELETE` flags via `mvdan.cc/sh/v3` before rule evaluation.
-- **Randomized untrusted data envelopes (`agent/data_envelope.go`)**: adds 128-bit crypto/rand nonce framing with zero-width rune stripping and case-insensitive marker neutralization.
+- **Randomized untrusted data envelopes (`agent/data_envelope.go`)**: library code only, not used by any prompt yet; adds 128-bit crypto/rand nonce framing with zero-width rune stripping and case-insensitive marker neutralization.
 - **Wildcard `/0` CIDR rejection (`db/task_scope.go`)**: rejects `0.0.0.0/0` and `::/0` task scopes.
 - **Console security headers & Markdown same-origin CSP (`server/static_files.go`)**: emits `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, and `Content-Security-Policy: frame-ancestors 'self'; img-src 'self' data: blob:` on HTML console responses.
 

@@ -68,6 +68,9 @@ func (d *dnsListener) Close() error {
 	}
 	_ = d.udpSrv.Shutdown()
 	_ = d.tcpSrv.Shutdown()
+	// Shutdown does nothing for a server that has not started serving yet.
+	_ = d.udpPC.Close()
+	_ = d.tcpLn.Close()
 	d.wg.Wait()
 	return nil
 }

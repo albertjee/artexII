@@ -48,7 +48,7 @@ func inlineShellWords(w *syntax.Word, bindings map[string][]string) ([]string, b
 		}
 		return true
 	}
-	if !validParts(w.Parts, false) {
+	if !validParts(w.Parts, false) || hasBraces(w.Parts) {
 		return nil, false
 	}
 	envs := [][]string{nil}
@@ -506,7 +506,7 @@ func literalShellParts(parts []syntax.WordPart) (string, bool) {
 		}
 		return true
 	}
-	if !known(parts, false) {
+	if !known(parts, false) || hasBraces(parts) {
 		return "", false
 	}
 	fields, err := expand.Fields(&expand.Config{NoUnset: true}, &syntax.Word{Parts: parts})
@@ -514,6 +514,20 @@ func literalShellParts(parts []syntax.WordPart) (string, bool) {
 		return "", false
 	}
 	return fields[0], true
+}
+
+// hasBraces reports brace syntax such as {a,b} or {1..9}. Expanding it is never
+// needed for a review and can use up all memory. Escaped braces count too: the
+// shell library expands them as well.
+func hasBraces(parts []syntax.WordPart) bool {
+	var text strings.Builder
+	for _, part := range parts {
+		if lit, ok := part.(*syntax.Lit); ok {
+			text.WriteString(lit.Value)
+		}
+	}
+	s := text.String()
+	return strings.Contains(s, "{") && (strings.Contains(s, ",") || strings.Contains(s, ".."))
 }
 
 func unquotedExpansion(value string) bool {

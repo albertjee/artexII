@@ -86,7 +86,7 @@ func decodeShellWord(cfg *expand.Config, w *syntax.Word) string {
 		return ""
 	}
 	// Static expansion only: never run command substitutions or touch host env.
-	if !hasDynamicShellPart(w.Parts) {
+	if !hasDynamicShellPart(w.Parts) && !hasBraces(w.Parts) {
 		if fields, err := expand.Fields(cfg, w); err == nil && len(fields) == 1 {
 			return fields[0]
 		}

@@ -47,6 +47,18 @@ func (r AssetInterceptRule) ActiveAt(now time.Time) bool {
 	return r.Enabled && (r.ExpiresAt == nil || r.ExpiresAt.After(now))
 }
 
+// hasDomainEnding reports whether a name ends in the given domain, also when a
+// country code follows, as in .gov.uk. The built-in rules name such endings, and
+// .int must not match db.internal or www.intel.com.
+func hasDomainEnding(name, ending string) bool {
+	name = strings.TrimSuffix(strings.TrimSpace(name), ".")
+	if strings.HasSuffix(name, ending) {
+		return true
+	}
+	country := len(name) - 3
+	return country > 0 && name[country] == '.' && strings.HasSuffix(name[:country], ending)
+}
+
 // matchOne reports whether a single enabled rule matches the given domain/IP/URL candidates, returning the specific value matched.
 func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) {
 	p := strings.TrimSpace(r.Pattern)
@@ -56,13 +68,14 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 	switch r.Kind {
 	case "exact_domain":
 		for _, d := range domains {
-			if strings.EqualFold(strings.TrimSpace(d), p) {
+			if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(d), "."), strings.TrimSuffix(p, ".")) {
 				return d, true
 			}
 		}
 	case "exact_ip":
+		want := net.ParseIP(p)
 		for _, ip := range ips {
-			if strings.TrimSpace(ip) == p {
+			if ip = strings.TrimSpace(ip); ip == p || want != nil && want.Equal(net.ParseIP(ip)) {
 				return ip, true
 			}
 		}
@@ -74,8 +87,12 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 		}
 	case "fuzzy_domain":
 		lp := strings.ToLower(p)
+		contains := strings.Contains
+		if r.Builtin && strings.HasPrefix(lp, ".") {
+			contains = hasDomainEnding
+		}
 		for _, d := range domains {
-			if d != "" && strings.Contains(strings.ToLower(d), lp) {
+			if d != "" && contains(strings.ToLower(d), lp) {
 				return d, true
 			}
 		}
@@ -166,11 +183,11 @@ func (a *Asset) InterceptLabel() string {
 	return fmt.Sprintf("asset#%d[%s] %s", a.ID, a.Type, target)
 }
 
-// hasEnabledRule reports whether the rule set contains any currently active rule.
+// hasEnabledRule reports whether the rule set contains any enabled rule. An expired
+// one counts: the end of a temporary permission must not open the task to every host.
 func hasEnabledRule(rules []AssetInterceptRule) bool {
-	now := time.Now()
 	for _, r := range rules {
-		if r.ActiveAt(now) {
+		if r.Enabled {
 			return true
 		}
 	}

@@ -115,8 +115,8 @@ func (s *AssetStore) ToggleTaskInterceptRule(taskID, ruleID int64, enabled bool)
 func insertTaskInterceptRules(tx *sql.Tx, taskID int64, rules []TaskInterceptRuleInput) error {
 	for _, r := range rules {
 		if _, err := tx.Exec(`
-INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note)
-VALUES ($1,$2,$3,$4,$5,$6)`, taskID, r.Enabled, normalizeRuleAction(r.Action), r.Kind, r.Pattern, r.Note); err != nil {
+INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note, expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7)`, taskID, r.Enabled, normalizeRuleAction(r.Action), r.Kind, r.Pattern, r.Note, r.ExpiresAt); err != nil {
 			return fmt.Errorf("insert task intercept rule %q: %w", r.Pattern, err)
 		}
 	}

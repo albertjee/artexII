@@ -38,10 +38,29 @@ func TestAssetInterceptExpiryStopsMatchingImmediately(t *testing.T) {
 		t.Fatal("active block rule should match")
 	}
 
-	// An expired allow-list rule should no longer act as an active whitelist entry.
+	// An expired allow rule permits nothing, and the list it belongs to stays closed.
 	expiredAllow := AssetInterceptRule{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "app.example.test", ExpiresAt: &past}
-	dec := EvaluateAssetGate(nil, []AssetInterceptRule{expiredAllow}, []string{"other.example.test"}, nil, nil)
-	if !dec.Allowed {
-		t.Fatalf("expected expired-only allow rule set to be inactive, got %+v", dec)
+	for _, host := range []string{"app.example.test", "other.example.test"} {
+		if dec := EvaluateAssetGate(nil, []AssetInterceptRule{expiredAllow}, []string{host}, nil, nil); dec.Allowed {
+			t.Errorf("%s is open after the only allow rule expired", host)
+		}
+	}
+}
+
+func TestTaskRulesKeepTheirExpiryAtCreation(t *testing.T) {
+	d := notifyTestDB(t)
+	until := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	task, err := d.CreateTaskWithOptions("expiry", "goal", TaskCreateOptions{InterceptRules: []TaskInterceptRuleInput{
+		{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "app.example.test", ExpiresAt: &until},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := d.Assets().ListTaskInterceptRules(task.ID)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("rules = %+v, %v", rules, err)
+	}
+	if rules[0].ExpiresAt == nil || !rules[0].ExpiresAt.Equal(until) {
+		t.Errorf("expires_at = %v, want %v", rules[0].ExpiresAt, until)
 	}
 }

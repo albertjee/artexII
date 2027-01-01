@@ -133,7 +133,7 @@ func constantWordFields(word *syntax.Word, constants map[string]shellConstant) (
 		}
 		return true
 	}
-	if !known(word.Parts, false) {
+	if !known(word.Parts, false) || hasBraces(word.Parts) {
 		return nil, false
 	}
 	if value, ok := constants["IFS"]; ok && !value.end.After(word.Pos()) && !seen["IFS"] {

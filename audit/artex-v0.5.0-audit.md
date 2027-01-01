@@ -1,4 +1,4 @@
-Rev 1.0 | 2027-01-01
+Rev 1.1 | 2027-01-01
 
 # FailSafe ARTEX v0.5.0-failsafe.1 — Security Audit & Ecosystem Parity Review
 
@@ -31,7 +31,7 @@ We compared FailSafe ARTEX directly against the two most active ecosystem forks 
 
 | Capability Area | Adopted into FailSafe ARTEX (`v0.4`–`v0.5`) | Deliberately Excluded (Why) |
 | --- | --- | --- |
-| **Shell & Prompt Boundaries** | AST-based `mvdan.cc/sh/v3` shell-decoded intercept matching (`intercept/shell_decode.go`), randomized 128-bit nonce untrusted data envelopes (`agent/data_envelope.go`), post-tool JSON-decoded prompt-injection scanning & 15m task tainting (`guard/content.go`, `guard/taint.go`), console `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, and Markdown same-origin CSP (`img-src 'self' data: blob:`, `frame-ancestors 'self'`). | Hard-coded static command blocklists (intercept rules remain DB-driven and operator-editable). |
+| **Shell & Prompt Boundaries** | AST-based `mvdan.cc/sh/v3` shell-decoded intercept matching (`intercept/shell_decode.go`), randomized 128-bit nonce untrusted data envelopes (`agent/data_envelope.go`, not used by any prompt yet), post-tool JSON-decoded prompt-injection scanning & 15m task tainting (`guard/content.go`, `guard/taint.go`), console `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, and Markdown same-origin CSP (`img-src 'self' data: blob:`, `frame-ancestors 'self'`). | Hard-coded static command blocklists (intercept rules remain DB-driven and operator-editable). |
 | **Finding Proof & Scoring** | Zero-dependency FIRST CVSS v3.1 base-metric parser/scorer & CWE normalizer (`cvss/`), deterministic quote-in-bound-traffic finding verification (`verified` / `partial` / `unverified`), and self-contained Proof-Carrying PoC Bundle exports (`GET /api/exploration/findings/{id}/poc-bundle` JSON & ZIP with `reproduce.sh` and `MANIFEST.sha256`). | — |
 | **Deterministic Protocol Verifiers** | Native Go worker tools (`agent/verifiers.go`): `verify_jwt`, `verify_graphql`, `race_http` (2–20 barrier-synchronized requests), and `ingest_openapi_surface` (OpenAPI 3.x / Swagger 2.0 JSON), plus `ingest_scan_output` (`nmap`/`nuclei`/`httpx`/`ffuf`) and `diff_identity`. | Android ADB broker, Ghidra server, offline code/AD/cloud graphs, JEPA sidecar (heavy vertical surface; keep core lean). |
 | **Out-of-Band & Traffic** | OAST Phase 2 native loopback UDP+TCP DNS listener (`oast/dns.go`, `ARTEX_OAST_DNS_BIND`) alongside HTTP OAST; passive WAF classification (`traffic/waf.go`); HAR 1.2 import/export; opt-in per-host Target Noise Governor (`internal/egress/`, `off`/`quiet`/`balanced`/`aggressive` + `429`/`503` backoff). | Multi-container Kubernetes/Helm `artex-runner` split (FailSafe preserves clean single-compose self-hosting). |

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,36 +68,9 @@ func (l *loginRateLimiter) bucketKey(remoteAddr string) string {
 	return addr.String()
 }
 
-func (l *loginRateLimiter) allowed(remoteAddr string, now time.Time) bool {
-	if l == nil {
-		return true
-	}
-	key := l.bucketKey(remoteAddr)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.buckets == nil {
-		return true
-	}
-	cutoff := now.Add(-loginFailWindow)
-	entries := l.buckets[key]
-	kept := entries[:0]
-	for _, ts := range entries {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) == 0 {
-		delete(l.buckets, key)
-		return true
-	}
-	l.buckets[key] = kept
-	return len(kept) < loginFailLimit
-}
-
-func (l *loginRateLimiter) recordFailure(remoteAddr string, now time.Time) {
-	if l == nil {
-		return
-	}
+// attempt counts one login attempt and reports whether it is within the limit.
+// Checking and counting are one step, so attempts sent together cannot all pass.
+func (l *loginRateLimiter) attempt(remoteAddr string, now time.Time) bool {
 	key := l.bucketKey(remoteAddr)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -111,7 +85,13 @@ func (l *loginRateLimiter) recordFailure(remoteAddr string, now time.Time) {
 			}
 		}
 	}
-	l.buckets[key] = append(l.buckets[key], now)
+	kept := slices.DeleteFunc(l.buckets[key], func(ts time.Time) bool { return !ts.After(cutoff) })
+	within := len(kept) < loginFailLimit
+	if within {
+		kept = append(kept, now)
+	}
+	l.buckets[key] = kept
+	return within
 }
 
 func (l *loginRateLimiter) reset(remoteAddr string) {
@@ -467,11 +447,6 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	now := time.Now()
-	if !s.loginLimiter.allowed(r.RemoteAddr, now) {
-		writeProductError(w, 429, "too_many_requests", "too many failed login attempts; try again later", nil)
-		return
-	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -480,9 +455,11 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, 400, "invalid_request", "malformed request", nil)
 		return
 	}
-	// Counted before the slow hash check, so that parallel guesses cannot all pass
-	// the limit together; a correct password clears the count.
-	s.loginLimiter.recordFailure(r.RemoteAddr, now)
+	// Counted before the slow hash check; a correct password clears the count.
+	if !s.loginLimiter.attempt(r.RemoteAddr, time.Now()) {
+		writeProductError(w, 429, "too_many_requests", "too many failed login attempts; try again later", nil)
+		return
+	}
 	if req.Username != "ARTEX" {
 		writeProductError(w, 401, "invalid_credentials", "incorrect username or password", nil)
 		return

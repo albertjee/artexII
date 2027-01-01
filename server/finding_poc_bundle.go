@@ -185,11 +185,6 @@ func buildPoCBundle(f *db.DBFinding, exchanges []PoCBundleExchange, red *exportR
 		exchanges[i].SHA256 = hex.EncodeToString(sum[:])
 		exchanges[i].CurlCommand = buildCurlFromRawHTTP(exchanges[i].Method, exchanges[i].URL, exchanges[i].Request)
 	}
-	if f.VerificationStatus == "verified" && vStatus != "verified" {
-		// Preserve explicit retest-upgraded verification.
-		vStatus = "verified"
-		vNote = "verified by retest verdict"
-	}
 	bundle := PoCBundle{
 		SchemaVersion:      "artex-poc-bundle-v1",
 		GeneratedAt:        time.Now().UTC().Format(time.RFC3339),
@@ -357,6 +352,10 @@ func (s *Server) findingPoCBundle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, bundle)
 }
 
+// unsafeIDText is what a traffic ID must not bring into a file name or a shell
+// comment. An imported archive chooses its own IDs.
+var unsafeIDText = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
 func renderPoCBundleZIP(bundle PoCBundle) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -389,13 +388,14 @@ func renderPoCBundleZIP(bundle PoCBundle) ([]byte, error) {
 		script.WriteString("# Credentials were replaced with [REDACTED]. Put your own in before running this.\n\n")
 	}
 	for i, ex := range bundle.Exchanges {
+		id := unsafeIDText.ReplaceAllString(ex.TrafficID, "_")
 		httpBlob := fmt.Sprintf("=== REQUEST (%s %s) ===\n%s\n\n=== RESPONSE (HTTP %d) ===\n%s\n",
 			ex.Method, ex.URL, ex.Request, ex.Status, ex.Response)
-		if err := addFile(fmt.Sprintf("exchanges/%02d-%s.http", i+1, sanitizeFilename(ex.TrafficID)), []byte(httpBlob)); err != nil {
+		if err := addFile(fmt.Sprintf("exchanges/%02d-%s.http", i+1, id), []byte(httpBlob)); err != nil {
 			return nil, err
 		}
 		if ex.CurlCommand != "" {
-			script.WriteString(fmt.Sprintf("# Step %d (%s)\n%s\n\n", i+1, ex.TrafficID, ex.CurlCommand))
+			script.WriteString(fmt.Sprintf("# Step %d (%s)\n%s\n\n", i+1, id, ex.CurlCommand))
 		}
 	}
 	if err := addFile("reproduce.sh", []byte(script.String())); err != nil {

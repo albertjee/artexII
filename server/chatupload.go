@@ -95,7 +95,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	out := make([]chatAttachment, 0, len(files))
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || !filepath.IsLocal(name) {
 			continue
 		}
 		dest := uniqueUploadPath(dir, name)
@@ -113,14 +113,15 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 // so re-uploading the same filename never clobbers a prior attachment.
 func uniqueUploadPath(dir, name string) string {
 	dest := filepath.Join(dir, name)
-	if _, err := os.Stat(dest); os.IsNotExist(err) {
+	// Any error ends the search: a name Windows cannot hold never "exists".
+	if _, err := os.Stat(dest); err != nil {
 		return dest
 	}
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	for i := 1; ; i++ {
 		cand := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
+		if _, err := os.Stat(cand); err != nil {
 			return cand
 		}
 	}

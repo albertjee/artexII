@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestHostProtectionRulesApplyToCommandsOnly(t *testing.T) {
+	for _, r := range defaultInterceptRulesV9 {
+		if !r.commandOnly {
+			t.Errorf("%s also denies writing a report", r.name)
+		}
+	}
+}
+
 func TestHostProtectionRulesMatchAndAllowNormalCommands(t *testing.T) {
 	escapeRe := regexp.MustCompile(hostEscapePattern)
 	secretRe := regexp.MustCompile(runtimeSecretsPattern)
@@ -32,6 +40,8 @@ func TestHostProtectionRulesMatchAndAllowNormalCommands(t *testing.T) {
 		"cat /etc/hosts",
 		"python3 -c 'print(1+1)'",
 		"grep -rn password ./notes.txt",
+		"curl 'https://t.example/?file=../../proc/self/environ'",
+		"curl https://t.example/?file=/proc/self/environ",
 	}
 	for _, cmd := range mustAllowEscape {
 		if escapeRe.MatchString(cmd) {

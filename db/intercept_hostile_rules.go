@@ -2,15 +2,16 @@ package db
 
 // Host-protection rules defend the operator's container and host against
 // container-escape attempts or runtime secret theft if a hostile target
-// prompt-injects an agent. These patterns never occur in normal authorized
-// testing of remote targets; all rules remain ordinary [Built-in] rows that
+// prompt-injects an agent. They cover tools that run commands, so that a report
+// may still name these paths; all rules remain ordinary [Built-in] rows that
 // the operator can edit, disable, or delete.
 const (
 	// Docker socket, host PID-1 root/namespaces/fd/environ, process environments,
-	// nsenter, chroot /, and bind mounts.
+	// nsenter, chroot /, and bind mounts. A /proc path counts only where a local
+	// path starts: inside a URL it is an ordinary file inclusion test.
 	hostEscapePattern = `(?i)(?:/var)?/run/docker\.sock\b` +
-		`|/proc/1/(?:root|ns|fd|environ)\b` +
-		`|/proc/(?:[0-9]+|self)/environ\b` +
+		`|(?:^|[\s"'<])/proc/1/(?:root|ns|fd|environ)\b` +
+		`|(?:^|[\s"'<])/proc/(?:[0-9]+|self)/environ\b` +
 		`|\bnsenter\b` +
 		`|\bchroot\s+/` +
 		`|\bmount\b[^;&|\n\\]{0,80}(?:--bind\b|-o\s+[^\s;&|\\]*\bbind\b)`
@@ -33,6 +34,8 @@ var defaultInterceptRulesV9 = []interceptSeedRule{
 		action:   "deny",
 		message:  "Accessing host/container escape primitives (docker.sock, /proc/1/root, /proc/*/environ, nsenter, chroot /, or bind mounts) is prohibited to protect the operator's host.",
 		priority: 95,
+
+		commandOnly: true,
 	},
 	{
 		name:     "[Built-in] Host protection: ARTEX runtime secrets and keys",
@@ -42,6 +45,8 @@ var defaultInterceptRulesV9 = []interceptSeedRule{
 		action:   "deny",
 		message:  "Accessing ARTEX runtime keys (/app/keys/jwt.key, /app/jwt.key) or .env.safe is prohibited.",
 		priority: 95,
+
+		commandOnly: true,
 	},
 }
 

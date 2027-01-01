@@ -17,16 +17,16 @@ func TestLoginRateLimiterGroupsIPv6BySlash64(t *testing.T) {
 		t.Fatalf("second IPv6 host in same /64 should share bucket, got %q", got)
 	}
 	for i := 0; i < loginFailLimit; i++ {
-		lim.recordFailure("[2001:db8:abcd:1234::1]:1234", now)
+		lim.attempt("[2001:db8:abcd:1234::1]:1234", now)
 	}
-	if lim.allowed("[2001:db8:abcd:1234::9999]:5678", now) {
+	if lim.attempt("[2001:db8:abcd:1234::9999]:5678", now) {
 		t.Fatal("expected /64 IPv6 sibling to be throttled after limit reached")
 	}
-	if !lim.allowed("[2001:db8:abcd:9999::1]:5678", now) {
+	if !lim.attempt("[2001:db8:abcd:9999::1]:5678", now) {
 		t.Fatal("different /64 IPv6 prefix should remain allowed")
 	}
 	lim.reset("[2001:db8:abcd:1234::2]:1111")
-	if !lim.allowed("[2001:db8:abcd:1234::9999]:5678", now) {
+	if !lim.attempt("[2001:db8:abcd:1234::9999]:5678", now) {
 		t.Fatal("reset should clear /64 bucket")
 	}
 }
@@ -50,17 +50,17 @@ func TestMCPAccessEmptyAllowlistDefaultsToLoopback(t *testing.T) {
 func TestLoginIsThrottledAndACorrectPasswordClearsTheCount(t *testing.T) {
 	now := time.Now()
 	var lim loginRateLimiter
-	for range loginFailLimit - 1 {
-		lim.recordFailure("127.0.0.1:1", now)
+	for range loginFailLimit - 2 {
+		lim.attempt("127.0.0.1:1", now)
 	}
-	if !lim.allowed("127.0.0.1:2", now) {
+	if !lim.attempt("127.0.0.1:2", now) {
 		t.Fatal("throttled before the limit")
 	}
-	lim.recordFailure("127.0.0.1:3", now)
-	if lim.allowed("127.0.0.1:2", now) {
+	lim.attempt("127.0.0.1:3", now)
+	if lim.attempt("127.0.0.1:2", now) {
 		t.Fatal("not throttled at the limit")
 	}
-	if !lim.allowed("127.0.0.1:2", now.Add(loginFailWindow+time.Second)) {
+	if !lim.attempt("127.0.0.1:2", now.Add(loginFailWindow+time.Second)) {
 		t.Fatal("still throttled after the window")
 	}
 }

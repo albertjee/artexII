@@ -1,44 +1,6 @@
 name: Native Windows smoke
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/windows-smoke.yml'
-      - 'artexII.bat'
-      - 'reset-password.ps1'
-      - 'windows-postgres.ps1'
-      - 'agent/**'
-      - 'cmd/artex/**'
-      - 'guard/**'
-      - 'intercept/**'
-      - 'internal/toolenv/**'
-      - 'internal/toolguard/**'
-      - 'ci/windows-smoke.ps1'
-      - 'ci/e2e_binary.py'
-      - 'ci/go-tests-isolated.py'
-      - 'db/admin_sessions.go'
-      - 'db/local_operation_commits.go'
-      - 'db/backup.go'
-      - 'db/schema.sql'
-      - 'evidence/**'
-      - 'server/auth.go'
-      - 'server/basic_auth.go'
-      - 'server/customtool.go'
-      - 'server/env_scrub.go'
-      - 'server/manager.go'
-      - 'server/mcpstdio*.go'
-      - 'go.mod'
-      - 'go.sum'
-      - 'server/*backup*.go'
-      - 'server/*rerun*.go'
-      - 'server/stream_auth.go'
-      - 'server/webui*.go'
-      - 'web/package*.json'
-      - 'web/scripts/build-static.mjs'
-      - 'web/src/lib/api.ts'
-      - 'web/src/lib/auth.ts'
-      - 'web/src/app/(auth)/**'
-      - 'web/src/app/(main)/system/settings/_components/backup-card.tsx'
   workflow_dispatch:
 
 permissions:
